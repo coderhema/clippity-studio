@@ -3,12 +3,15 @@ import { serveStatic } from '@hono/node-server/serve-static'
 import { Hono } from 'hono'
 import { cors } from 'hono/cors'
 import { existsSync, readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { resolveSuggest } from './agent.js'
 import { nvidiaEnabled } from './connectors/nvidia.js'
 import { memoryEnabled, remember } from './connectors/pinecone.js'
-import { transferVideo, type TransferControl } from './connectors/cosmos.js'
+import { REPLICATE_SETUP_URL, replicateEnabled, transferVideo } from './connectors/replicate.js'
+import { MAX_UPLOAD_BYTES, VideoError, prepareTransfer, renderStyle } from './render.js'
 import { STYLES } from './styles.js'
 
 const app = new Hono()
@@ -27,11 +30,61 @@ app.get('/health', (c) =>
     service: 'clippity-agent',
     chat: chatMode(),
     memory: memoryEnabled(),
-    transfer: Boolean(process.env.NVIDIA_API_KEY),
+    transfer: replicateEnabled(),
   }),
 )
 
 const VALID_SLUGS = new Set(STYLES.map((s) => s.slug))
+const MAX_UPLOAD_LABEL = `${Math.round(MAX_UPLOAD_BYTES / (1024 * 1024))} MB`
+const TOO_LARGE = `That clip is too large. Keep uploads under ${MAX_UPLOAD_LABEL}.`
+const TEMP_EXT = /^\.[a-z0-9]{1,5}$/i
+// The gateway rejects requests over 32 MB; leave headroom for the JSON envelope.
+const MAX_TRANSFER_CHARS = 30 * 1024 * 1024
+const DATA_URI = /^data:video\/[\w.+-]+;base64,/i
+
+// Real editing: upload a clip and a style slug, get back a rendered H.264 MP4
+// produced by ffmpeg on this machine (see render.ts for the look recipes).
+app.post('/render', async (c) => {
+  const declared = Number(c.req.header('content-length') || 0)
+  // multipart adds boundaries and headers around the file itself
+  if (declared > MAX_UPLOAD_BYTES + 1024 * 1024) return c.json({ error: TOO_LARGE }, 413)
+
+  let form: FormData
+  try {
+    form = await c.req.formData()
+  } catch {
+    return c.json({ error: 'Expected a multipart form with a video "file" and a style "slug".' }, 400)
+  }
+
+  const upload = form.get('file')
+  if (!(upload instanceof File) || upload.size === 0) return c.json({ error: 'Attach a video file to render.' }, 422)
+  if (upload.size > MAX_UPLOAD_BYTES) return c.json({ error: TOO_LARGE }, 413)
+
+  const slug = typeof form.get('slug') === 'string' ? (form.get('slug') as string) : ''
+  if (!VALID_SLUGS.has(slug)) return c.json({ error: `Unknown style "${slug}".` }, 422)
+
+  const dir = await mkdtemp(join(tmpdir(), 'clippity-render-'))
+  try {
+    const ext = extname(upload.name || '').toLowerCase()
+    const inputPath = join(dir, TEMP_EXT.test(ext) ? `input${ext}` : 'input.bin')
+    const outputPath = join(dir, 'out.mp4')
+    await writeFile(inputPath, new Uint8Array(await upload.arrayBuffer()))
+    await renderStyle(inputPath, outputPath, slug)
+    const mp4 = await readFile(outputPath)
+    return c.body(new Uint8Array(mp4), 200, {
+      'content-type': 'video/mp4',
+      'content-length': String(mp4.byteLength),
+      'content-disposition': `attachment; filename="clippity-${slug}.mp4"`,
+      'cache-control': 'no-store',
+    })
+  } catch (err) {
+    if (err instanceof VideoError) return c.json({ error: err.message }, err.status)
+    console.error('render failed:', err)
+    return c.json({ error: 'The render failed on the video service.' }, 500)
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => {})
+  }
+})
 
 // Record a style the visitor picked for a prompt, so later similar prompts
 // surface it first. Accepted from the UI on card pick; never blocks the deck.
@@ -60,42 +113,66 @@ app.post('/remember', async (c) => {
   }
 })
 
+// Video-to-video: restyle a clip with an instruction-driven AI video editor
+// (Wan 2.7 Video Edit on Replicate; see connectors/replicate.ts). The source can
+// be a data URI from the browser or a public URL. Data URIs are first
+// normalised to a 2-10 s 720p H.264 MP4, which is what the model accepts.
 app.post('/transfer', async (c) => {
-  const key = process.env.NVIDIA_API_KEY
-  if (!key) {
-    return c.json(
-      { error: 'Video transfer requires NVIDIA_API_KEY (Cosmos3 is not reachable through the current connector gateway).' },
-      501,
-    )
+  if (!replicateEnabled()) {
+    return c.json({ error: 'Video-to-video needs Replicate connected to this sprite.', setupUrl: REPLICATE_SETUP_URL }, 501)
   }
 
-  let body: {
-    reference?: unknown
-    style?: unknown
-    prompt?: unknown
-    control?: unknown
-  }
+  let body: { video?: unknown; reference?: unknown; style?: unknown; prompt?: unknown }
   try {
     body = await c.req.json()
   } catch {
     return c.json({ error: 'Expected JSON body.' }, 400)
   }
 
-  const reference = typeof body.reference === 'string' ? body.reference : ''
-  if (!reference.trim()) return c.json({ error: "A 'reference' video (URL or data URI) is required." }, 422)
+  const source =
+    typeof body.video === 'string' ? body.video.trim() : typeof body.reference === 'string' ? body.reference.trim() : ''
+  if (!source) return c.json({ error: "A 'video' (URL or base64 data URI) is required." }, 422)
 
-  const style = typeof body.style === 'string' && body.style ? body.style : undefined
-  const prompt = typeof body.prompt === 'string' ? body.prompt : undefined
-  const control = (['edge', 'blur', 'seg', 'wsm'] as const).includes(body.control as TransferControl)
-    ? (body.control as TransferControl)
-    : 'seg'
+  const styleSlug = typeof body.style === 'string' ? body.style : ''
+  const style = styleSlug ? STYLES.find((s) => s.slug === styleSlug) : undefined
+  const prompt =
+    (typeof body.prompt === 'string' && body.prompt.trim()) || (style ? `Restyle this clip: ${style.edit}` : '')
+  if (!prompt) return c.json({ error: 'Describe the edit you want, or pick a style.' }, 422)
 
   try {
-    const result = await transferVideo({ reference, style, prompt, control })
+    let video = source
+    if (DATA_URI.test(source)) {
+      if (source.length > MAX_TRANSFER_CHARS) {
+        return c.json({ error: 'That clip is too large for AI restyling. Try a shorter one.' }, 413)
+      }
+      const dir = await mkdtemp(join(tmpdir(), 'clippity-transfer-'))
+      try {
+        const inputPath = join(dir, 'input.bin')
+        const outputPath = join(dir, 'prepared.mp4')
+        await writeFile(inputPath, Buffer.from(source.slice(source.indexOf(',') + 1), 'base64'))
+        await prepareTransfer(inputPath, outputPath)
+        const prepared = await readFile(outputPath)
+        video = `data:video/mp4;base64,${prepared.toString('base64')}`
+      } finally {
+        await rm(dir, { recursive: true, force: true }).catch(() => {})
+      }
+      if (video.length > MAX_TRANSFER_CHARS) {
+        return c.json({ error: 'That clip is too large for AI restyling. Try a shorter one.' }, 413)
+      }
+    } else if (!/^https?:\/\//i.test(source)) {
+      return c.json({ error: "'video' must be an http(s) URL or a base64 data URI." }, 422)
+    }
+
+    const result = await transferVideo({ video, prompt })
     return c.json(result)
   } catch (err) {
-    console.error('transfer failed', err)
-    return c.json({ error: 'Failed to transfer video.' }, 502)
+    if (err instanceof VideoError) return c.json({ error: err.message }, err.status)
+    const message = err instanceof Error ? err.message : 'Unknown error'
+    console.error('transfer failed:', message)
+    if (/took too long/i.test(message)) {
+      return c.json({ error: 'The AI edit took too long. Try a shorter clip.' }, 504)
+    }
+    return c.json({ error: `Failed to restyle the clip: ${message.slice(0, 300)}` }, 502)
   }
 })
 
@@ -127,7 +204,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 const STATIC_DIR = process.env.STATIC_DIR || join(here, 'dist')
 const INDEX_HTML = join(STATIC_DIR, 'index.html')
 const hasStatic = existsSync(INDEX_HTML)
-const API_PATHS = ['/health', '/suggest', '/remember', '/transfer']
+const API_PATHS = ['/health', '/suggest', '/remember', '/transfer', '/render']
 
 if (hasStatic) {
   app.use(

@@ -3,16 +3,42 @@ import type { Style } from './styles'
 /**
  * Thin client for the Clippity agent endpoint.
  *
- * The endpoint answers `POST /suggest` with `{ "styles": Style[] }` and, when a
- * NVIDIA key is attached, `POST /transfer` with a styled MP4 (data URI). When no
- * endpoint is configured (local dev, static preview) suggestions fall back to
- * the in-browser keyword matcher so the UI always responds.
+ * The endpoint answers `POST /suggest` with `{ "styles": Style[] }`, renders
+ * `POST /render` (multipart clip + style slug) into an MP4, and restyles a clip
+ * with AI at `POST /transfer`. When no endpoint is configured (local dev, static
+ * preview) suggestions fall back to the in-browser keyword matcher so the UI
+ * always responds.
  */
 import { suggestStyles } from './styles'
 
 export type TransferResult = {
+  /** URL of the edited MP4, playable straight in a <video>. */
   video: string
-  control: 'edge' | 'blur' | 'seg' | 'wsm'
+  model?: string
+}
+
+export class AgentError extends Error {
+  status: number
+  setupUrl?: string
+
+  constructor(message: string, status: number, setupUrl?: string) {
+    super(message)
+    this.name = 'AgentError'
+    this.status = status
+    this.setupUrl = setupUrl
+  }
+}
+
+async function readError(res: Response, fallback: string): Promise<AgentError> {
+  const text = await res.text().catch(() => '')
+  try {
+    const json = JSON.parse(text) as { error?: unknown; setupUrl?: unknown }
+    const message = typeof json.error === 'string' && json.error ? json.error : fallback
+    const setupUrl = typeof json.setupUrl === 'string' ? json.setupUrl : undefined
+    return new AgentError(message, res.status, setupUrl)
+  } catch {
+    return new AgentError(text.trim().slice(0, 300) || fallback, res.status)
+  }
 }
 
 export function agentUrl(): string {
@@ -62,28 +88,48 @@ export function rememberPick(prompt: string, slug: string): void {
 }
 
 /**
- * Copy a reference video's style/format onto a content video via NVIDIA Cosmos3.
+ * Render a catalogued style over a clip with ffmpeg on the agent. Resolves to
+ * the MP4 blob. Throws AgentError with the server's message on failure.
+ */
+export async function renderVideo(file: File, slug: string): Promise<Blob> {
+  const base = agentUrl()
+  const form = new FormData()
+  form.append('file', file, file.name || 'clip')
+  form.append('slug', slug)
+  let res: Response
+  try {
+    res = await fetch(`${base}/render`, { method: 'POST', body: form })
+  } catch {
+    throw new AgentError("Couldn't reach the render service. Check your connection.", 0)
+  }
+  if (!res.ok) throw await readError(res, 'The render failed.')
+  return res.blob()
+}
+
+/**
+ * Restyle a clip with an instruction-driven AI video editor.
  *
- * `reference` is the content (base64 data URI or public URL). `style` is the
- * optional style reference; when omitted, `seg` is derived from the reference.
- * Throws on failure — the caller decides how to surface it (no silent fallback
- * for a billable GPU call).
+ * `video` is the source clip (base64 data URI from the browser, or a public
+ * URL). `style` names a catalogued look and `prompt` describes the edit; at
+ * least one is required. Throws AgentError (with `setupUrl` when the service is
+ * not connected yet) — the caller decides how to surface it.
  */
 export async function transferVideo(input: {
-  reference: string
+  video: string
   style?: string
   prompt?: string
-  control?: TransferResult['control']
 }): Promise<TransferResult> {
   const base = agentUrl()
-  const res = await fetch(`${base}/transfer`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(input),
-  })
-  if (!res.ok) {
-    const text = await res.text().catch(() => '')
-    throw new Error(`transfer ${res.status}: ${text}`)
+  let res: Response
+  try {
+    res = await fetch(`${base}/transfer`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+    })
+  } catch {
+    throw new AgentError("Couldn't reach the agent. Check your connection.", 0)
   }
+  if (!res.ok) throw await readError(res, 'Failed to restyle the clip.')
   return (await res.json()) as TransferResult
 }

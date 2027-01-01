@@ -11,11 +11,34 @@ import Scrubber from '@/components/scrubber'
 import StyleDeck from '@/components/style-deck'
 import FxCanvas from '@/components/fx-canvas'
 import { ACCENTS, STYLES, type Style } from '@/lib/styles'
-import { rememberPick, suggestAgent } from '@/lib/agent'
+import { AgentError, rememberPick, renderVideo, suggestAgent, transferVideo } from '@/lib/agent'
 
 const BLUE = '#1A73F2'
 const TAP: Transition = { type: 'spring', duration: 0.25, bounce: 0.3 }
 const SWAP: Transition = { type: 'spring', duration: 0.45, bounce: 0.15 }
+
+type JobStatus = 'rendering' | 'rendered' | 'transferring' | 'transferred' | 'error'
+type Job = { kind: 'render' | 'transfer'; status: JobStatus; detail?: string; error?: string; setupUrl?: string; url?: string; download?: string }
+
+const JOB_STATES: Record<string, { label?: string; active?: boolean }> = {
+  rendering: { label: 'Rendering clip', active: true },
+  rendered: { label: 'Clip rendered', active: false },
+  transferring: { label: 'Restyling with AI', active: true },
+  transferred: { label: 'Restyled with AI', active: false },
+}
+
+function readAsDataUri(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      const raw = String(reader.result ?? '')
+      const comma = raw.indexOf(',')
+      resolve(comma > 0 ? `data:video/mp4;base64,${raw.slice(comma + 1)}` : raw)
+    }
+    reader.onerror = () => reject(new Error("Couldn't read that clip."))
+    reader.readAsDataURL(file)
+  })
+}
 
 type Source = { kind: 'file' | 'youtube'; value: string; key: number }
 type Controls = { play(): void; pause(): void; seek(t: number): void; mute(m: boolean): void }
@@ -226,16 +249,99 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
 
   const picker = useRef<HTMLInputElement>(null)
   const localUrl = useRef('')
+  const resultUrl = useRef('')
+  const runRef = useRef(0)
+  // the File behind a local preview, so it can be uploaded for rendering/restyling
+  const [localFile, setLocalFile] = useState<File | null>(null)
+  const [job, setJob] = useState<Job | null>(null)
 
-  // a clip from this device never leaves the browser
+  // previews stay in the browser until you render or restyle the clip
+  const clearResult = () => {
+    runRef.current += 1
+    if (resultUrl.current) {
+      URL.revokeObjectURL(resultUrl.current)
+      resultUrl.current = ''
+    }
+    setJob(null)
+  }
+
   const openFile = (file?: File) => {
     if (!file) return
     if (!file.type.startsWith('video/')) return setNote("That file isn't a video.")
     URL.revokeObjectURL(localUrl.current)
     localUrl.current = URL.createObjectURL(file)
+    setLocalFile(file)
+    clearResult()
     setNote('')
     setState(EMPTY)
     setSource({ kind: 'file', value: localUrl.current, key: Date.now() })
+  }
+
+  // the bundled demo is served as a file too, so it can be rendered and restyled
+  const openDemo = async () => {
+    if (!demo) return
+    try {
+      const res = await fetch(demo)
+      if (!res.ok) throw new Error()
+      const blob = await res.blob()
+      openFile(new File([blob], demo.split('/').pop() || 'demo.webm', { type: blob.type || 'video/webm' }))
+    } catch {
+      setNote("Couldn't load the demo clip.")
+    }
+  }
+
+  useEffect(() => {
+    return () => {
+      URL.revokeObjectURL(localUrl.current)
+      URL.revokeObjectURL(resultUrl.current)
+    }
+  }, [])
+
+  const runRender = async () => {
+    if (!localFile || !style || job?.status === 'rendering' || job?.status === 'transferring') return
+    const run = ++runRef.current
+    if (resultUrl.current) {
+      URL.revokeObjectURL(resultUrl.current)
+      resultUrl.current = ''
+    }
+    const slug = style.slug
+    const name = style.name
+    setJob({ kind: 'render', status: 'rendering' })
+    try {
+      const blob = await renderVideo(localFile, slug)
+      if (run !== runRef.current) return
+      const url = URL.createObjectURL(blob)
+      resultUrl.current = url
+      setJob({ kind: 'render', status: 'rendered', detail: name, url, download: `clippity-${slug}.mp4` })
+    } catch (err) {
+      if (run !== runRef.current) return
+      setJob({ kind: 'render', status: 'error', error: err instanceof Error ? err.message : 'The render failed.' })
+    }
+  }
+
+  const runTransfer = async () => {
+    if (job?.status === 'rendering' || job?.status === 'transferring') return
+    const typed = text.trim()
+    if (!localFile && !(source?.kind === 'file' && /^https?:\/\//i.test(source.value))) return
+    if (!style && !typed) return setNote('Pick a style or type what to change first.')
+    const run = ++runRef.current
+    if (resultUrl.current) {
+      URL.revokeObjectURL(resultUrl.current)
+      resultUrl.current = ''
+    }
+    setNote('')
+    setJob({ kind: 'transfer', status: 'transferring' })
+    try {
+      const video = localFile ? await readAsDataUri(localFile) : source!.value
+      if (run !== runRef.current) return
+      const result = await transferVideo({ video, style: style?.slug, prompt: typed || undefined })
+      if (run !== runRef.current) return
+      setJob({ kind: 'transfer', status: 'transferred', detail: result.model, url: result.video })
+    } catch (err) {
+      if (run !== runRef.current) return
+      const setupUrl = err instanceof AgentError ? err.setupUrl : undefined
+      setJob({ kind: 'transfer', status: 'error', error: err instanceof Error ? err.message : 'The restyle failed.', setupUrl })
+    }
   }
 
   // one box for everything: a link loads a clip, anything else asks for styles
@@ -245,6 +351,8 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
     setNote('')
     if (link) {
       setAgent(null)
+      setLocalFile(null)
+      clearResult()
       setState(EMPTY)
       setSource({ ...link, key: Date.now() })
       return
@@ -270,6 +378,10 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
   const live = ready && source?.kind === 'file'
   const Player = source?.kind === 'youtube' ? YouTubePlayer : FilePlayer
   const hint = state.error || note || (style && source?.kind === 'youtube' ? 'Live looks work on direct video files only.' : '')
+  const busy = job?.status === 'rendering' || job?.status === 'transferring'
+  const canTransfer = Boolean(localFile) || (source?.kind === 'file' && /^https?:\/\//i.test(source.value))
+  const canRender = Boolean(localFile && style) && !busy
+  const canRestyle = canTransfer && Boolean(style || text.trim()) && !busy
 
   return (
     <MotionConfig reducedMotion="user">
@@ -345,7 +457,7 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
                         Upload a clip
                       </motion.button>
                       {demo && (
-                        <motion.button type="button" whileHover={{ scale: 1.05 }} whileTap={{ scale: 0.92 }} transition={TAP} onClick={() => setSource({ kind: 'file', value: demo, key: Date.now() })} className="cursor-pointer rounded-full bg-white px-4 py-1.5 text-[13px] font-semibold text-black shadow-sm dark:bg-[#262626] dark:text-white">
+                        <motion.button type="button" whileHover={{ scale: 1.05 }} whileTap={{ scale: 0.92 }} transition={TAP} onClick={() => void openDemo()} className="cursor-pointer rounded-full bg-white px-4 py-1.5 text-[13px] font-semibold text-black shadow-sm dark:bg-[#262626] dark:text-white">
                           Try the demo
                         </motion.button>
                       )}
@@ -406,6 +518,76 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
             if (next && lastPrompt.current) rememberPick(lastPrompt.current, next.slug)
           }}
         />
+
+        {/* real output: render the selected look with ffmpeg, or restyle with AI */}
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <motion.button
+            type="button"
+            disabled={!canRender}
+            onClick={() => void runRender()}
+            whileHover={canRender ? { scale: 1.04 } : undefined}
+            whileTap={canRender ? { scale: 0.94 } : undefined}
+            transition={TAP}
+            title={!localFile ? 'Upload a clip to render it' : !style ? 'Pick a style to render' : `Render ${style.name} to an MP4`}
+            className="cursor-pointer rounded-full bg-black px-4 py-2 text-[13px] font-semibold text-white disabled:cursor-default disabled:opacity-35 dark:bg-white dark:text-black"
+          >
+            {job?.status === 'rendering' ? 'Rendering…' : 'Render this look'}
+          </motion.button>
+          <motion.button
+            type="button"
+            disabled={!canRestyle}
+            onClick={() => void runTransfer()}
+            whileHover={canRestyle ? { scale: 1.04 } : undefined}
+            whileTap={canRestyle ? { scale: 0.94 } : undefined}
+            transition={TAP}
+            title={!canTransfer ? 'Upload a clip first' : 'Restyle the clip with an AI video editor'}
+            className="cursor-pointer rounded-full bg-white px-4 py-2 text-[13px] font-semibold text-black shadow-sm ring-1 ring-black/[0.06] disabled:cursor-default disabled:opacity-35 dark:bg-[#262626] dark:text-white dark:ring-white/10"
+          >
+            {job?.status === 'transferring' ? 'Restyling…' : 'Restyle with AI'}
+          </motion.button>
+        </div>
+
+        <div className="flex min-h-6 flex-col items-center gap-1">
+          <AnimatePresence initial={false}>
+            {job && (
+              <motion.div key="job" initial={{ opacity: 0, filter: 'blur(8px)' }} animate={{ opacity: 1, filter: 'blur(0px)' }} exit={{ opacity: 0, filter: 'blur(8px)' }} className="flex flex-col items-center gap-1">
+                <AiStatus state={job.status} states={JOB_STATES} detail={job.detail} />
+                {job.error && (
+                  <p role="alert" className="max-w-[560px] text-center text-xs leading-relaxed text-[#F2552C]">
+                    {job.error}
+                    {job.setupUrl && (
+                      <>
+                        {' '}
+                        <a href={job.setupUrl} target="_blank" rel="noreferrer" className="font-semibold underline">
+                          Connect Replicate
+                        </a>
+                      </>
+                    )}
+                  </p>
+                )}
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+
+        {job?.url && (job.status === 'rendered' || job.status === 'transferred') && (
+          <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={SWAP} className="space-y-2">
+            <div className="relative aspect-video overflow-hidden rounded-[28px] border border-black/[0.08] bg-black dark:border-white/10">
+              <video key={job.url} src={job.url} controls playsInline className="h-full w-full object-contain" />
+            </div>
+            <div className="flex justify-center">
+              <a
+                href={job.url}
+                download={job.download}
+                target={job.download ? undefined : '_blank'}
+                rel={job.download ? undefined : 'noreferrer'}
+                className="rounded-full bg-black px-4 py-1.5 text-[13px] font-semibold text-white dark:bg-white dark:text-black"
+              >
+                {job.download ? 'Download MP4' : 'Open MP4'}
+              </a>
+            </div>
+          </motion.div>
+        )}
 
         <div className="flex h-6 justify-center">
           <AnimatePresence>
