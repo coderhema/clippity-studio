@@ -1,5 +1,5 @@
 // Curated pointers into Eyecandy (https://eyecannndy.com). Descriptions and recipes are our own;
-// their GIFs stay on their site, we only link to them.
+// the card thumbnails in public/styles/ are trimmed MP4s transcoded from Eyecandy's demo GIFs.
 export type Look = 'vhs' | 'bars'
 
 export type Style = { slug: string; name: string; summary: string; edit: string; tags: string[]; look?: Look }

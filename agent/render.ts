@@ -222,6 +222,103 @@ export async function renderStyle(inputPath: string, outputPath: string, slug: s
   }
 }
 
+async function hasAudio(path: string): Promise<boolean> {
+  try {
+    const { stdout } = await capture(FFPROBE, ['-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=codec_type', '-of', 'csv=p=0', path], 10000)
+    return stdout.trim().length > 0
+  } catch {
+    return false
+  }
+}
+
+/** Output cap for a timestamp cut, in seconds. */
+export const CUT_MAX_SECONDS = Number(process.env.CUT_MAX_SECONDS || 90)
+const CUT_TIMEOUT_MS = Number(process.env.CUT_TIMEOUT_MS || 150000)
+const CUT_FPS = Number(process.env.CUT_FPS || 30)
+
+export type Segment = { start: number; end: number }
+
+/**
+ * Cut a clip down to one or more source time ranges and join them with clean
+ * keyframe-free cuts. One ffmpeg pass: each range is trimmed, scaled to a
+ * common even size, then concatenated; if the requested ranges add up to more
+ * than CUT_MAX_SECONDS the tail is dropped. Video is re-encoded so cuts land
+ * exactly on the requested timestamps (stream copy can only cut on keyframes).
+ */
+export async function cutVideo(inputPath: string, outputPath: string, segments: Segment[]): Promise<void> {
+  if (segments.length === 0) throw new VideoError(422, 'No usable time range was found in that instruction.')
+  let remaining = CUT_MAX_SECONDS
+  const ranges: Segment[] = []
+  for (const s of segments) {
+    if (remaining <= 0) break
+    const span = Math.min(s.end - s.start, remaining)
+    if (span < 0.1) continue
+    ranges.push({ start: s.start, end: s.start + span })
+    remaining -= span
+  }
+  if (ranges.length === 0) throw new VideoError(422, 'The requested range starts past the end of the video.')
+  const info = await probeVideo(inputPath)
+  if (info.duration > 0) {
+    ranges.forEach((r) => {
+      r.start = Math.min(r.start, info.duration)
+      r.end = Math.min(r.end, info.duration)
+    })
+  }
+  const { w, h } = fit(info.width, info.height, RENDER_MAX_SIDE)
+  const sound = await hasAudio(inputPath)
+  const chains: string[] = []
+  const labels: string[] = []
+  ranges.forEach((r, i) => {
+    const dur = Math.max(0.05, r.end - r.start)
+    chains.push(
+      `[0:v]trim=start=${r.start.toFixed(3)}:duration=${dur.toFixed(3)},setpts=PTS-STARTPTS,${BASE(w, h)},fps=${CUT_FPS},format=yuv420p[v${i}]`,
+    )
+    if (sound) {
+      chains.push(`[0:a]atrim=start=${r.start.toFixed(3)}:duration=${dur.toFixed(3)},asetpts=PTS-STARTPTS,aresample=async=1[a${i}]`)
+      labels.push(`[v${i}][a${i}]`)
+    } else {
+      labels.push(`[v${i}]`)
+    }
+  })
+  const multi = ranges.length > 1
+  const graph = !multi ? chains.join(';') : sound ? `${chains.join(';')};${labels.join('')}concat=n=${ranges.length}:v=1:a=1[v][a]` : `${chains.join(';')};${labels.join('')}concat=n=${ranges.length}:v=1:a=0[v]`
+  const vout = multi ? '[v]' : '[v0]'
+  const args = [
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    '-y',
+    '-i',
+    inputPath,
+    '-filter_complex',
+    graph,
+    '-map',
+    vout,
+    ...(sound ? ['-map', multi ? '[a]' : '[a0]', '-c:a', 'aac', '-b:a', '128k', '-shortest'] : ['-an']),
+    '-c:v',
+    'libx264',
+    '-preset',
+    'veryfast',
+    '-crf',
+    '20',
+    '-pix_fmt',
+    'yuv420p',
+    '-movflags',
+    '+faststart',
+    outputPath,
+  ]
+  try {
+    await capture(FFMPEG, args, CUT_TIMEOUT_MS)
+  } catch (err) {
+    if (err instanceof VideoError && err.status === 504) throw new VideoError(504, 'Cutting took too long. Try a shorter range or upload a shorter clip.')
+    if (err instanceof VideoError) {
+      console.error('cut failed:', err.message)
+      throw new VideoError(422, "The cut failed on that clip. It may not have an audio track or the range is past its end.")
+    }
+    throw err
+  }
+}
+
 /**
  * Grab one representative frame for an AI restyle. Hugging Face Inference
  * Providers has no video-in / video-out model, so the frame becomes the first

@@ -10,20 +10,22 @@ import Scrubber from '@/components/scrubber'
 import StyleDeck from '@/components/style-deck'
 import FxCanvas from '@/components/fx-canvas'
 import { ACCENTS, STYLES, type Style } from '@/lib/styles'
-import { AgentError, rememberPick, renderVideo, suggestAgent, transferVideo } from '@/lib/agent'
+import { AgentError, cutVideo, rememberPick, renderVideo, suggestAgent, transferVideo } from '@/lib/agent'
 
 const BLUE = '#1A73F2'
 const TAP: Transition = { type: 'spring', duration: 0.25, bounce: 0.3 }
 const SWAP: Transition = { type: 'spring', duration: 0.45, bounce: 0.15 }
 
-type JobStatus = 'rendering' | 'rendered' | 'transferring' | 'transferred' | 'error'
-type Job = { kind: 'render' | 'transfer'; status: JobStatus; detail?: string; error?: string; setupUrl?: string; url?: string; download?: string }
+type JobStatus = 'rendering' | 'rendered' | 'transferring' | 'transferred' | 'cutting' | 'cut' | 'error'
+type Job = { kind: 'render' | 'transfer' | 'cut'; status: JobStatus; detail?: string; error?: string; setupUrl?: string; url?: string; download?: string }
 
 const JOB_STATES: Record<string, { label?: string; active?: boolean }> = {
   rendering: { label: 'Rendering clip', active: true },
   rendered: { label: 'Clip rendered', active: false },
   transferring: { label: 'Restyling with AI', active: true },
   transferred: { label: 'Restyled with AI', active: false },
+  cutting: { label: 'Cutting to your timestamps', active: true },
+  cut: { label: 'Clip cut', active: false },
 }
 
 function readAsDataUri(file: File): Promise<string> {
@@ -253,6 +255,8 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
   // the File behind a local preview, so it can be uploaded for rendering/restyling
   const [localFile, setLocalFile] = useState<File | null>(null)
   const [job, setJob] = useState<Job | null>(null)
+  const [cutNote, setCutNote] = useState('')
+  const [cuttingNow, setCuttingNow] = useState(false)
 
   // previews stay in the browser until you render or restyle the clip
   const clearResult = () => {
@@ -262,6 +266,8 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
       resultUrl.current = ''
     }
     setJob(null)
+    setCutNote('')
+    setCuttingNow(false)
   }
 
   const openFile = (file?: File) => {
@@ -343,6 +349,49 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
     }
   }
 
+  // the link the agent should fetch: uploaded files win, then direct URLs and YouTube links
+  const linkForCut = (() => {
+    if (localFile) return null
+    if (!source) return ''
+    if (source.kind === 'youtube') return `https://www.youtube.com/watch?v=${source.value}`
+    return /^https?:\/\//i.test(source.value) ? source.value : ''
+  })()
+
+  const runCut = async (instruction: string) => {
+    const words = instruction.trim()
+    if (/^(rendering|transferring)$/.test(job?.status ?? '')) return
+    if (!localFile && !linkForCut) return setNote('Upload a clip or paste a video link first.')
+    if (!words) return setNote('Say where to cut, for example “0:05 to 0:12”.')
+    const run = ++runRef.current
+    if (resultUrl.current) {
+      URL.revokeObjectURL(resultUrl.current)
+      resultUrl.current = ''
+    }
+    setNote('')
+    setCutNote('')
+    setCuttingNow(true)
+    setJob({ kind: 'cut', status: 'cutting' })
+    try {
+      const result = await cutVideo({ file: localFile, url: linkForCut ?? undefined, instruction: words })
+      if (run !== runRef.current) return
+      const url = URL.createObjectURL(result.blob)
+      resultUrl.current = url
+      const ranges = result.segments.map((s) => `${formatTime(s.start)}–${formatTime(s.end)}`).join(', ')
+      setJob({
+        kind: 'cut',
+        status: 'cut',
+        detail: `${ranges} · ${Math.round(result.duration)}s source`,
+        url,
+        download: 'clippit-cut.mp4',
+      })
+    } catch (err) {
+      if (run !== runRef.current) return
+      setJob({ kind: 'cut', status: 'error', error: err instanceof Error ? err.message : 'The cut failed.' })
+    } finally {
+      if (run === runRef.current) setCuttingNow(false)
+    }
+  }
+
   // one box for everything: a link loads a clip, anything else asks for styles
   const send = async (prompt: string, effort: PromptEffort) => {
     const words = prompt.trim().split(/\s+/)
@@ -354,6 +403,14 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
       clearResult()
       setState(EMPTY)
       setSource({ ...link, key: Date.now() })
+      return
+    }
+    // a sentence that names timestamps, with a clip already loaded, cuts that clip
+    const clock = /\b\d{1,2}:\d{2}\b/.test(prompt)
+    const cutting = /\b(cut|trim|clip|keep|remove|drop|skip|take|only|last|first)\b/i.test(prompt) && /\b\d+\s*(s|sec|secs|seconds?|min|mins|minutes?)\b/i.test(prompt)
+    if (source && (clock || cutting)) {
+      setCutNote(prompt)
+      void runCut(prompt)
       return
     }
     lastPrompt.current = prompt
@@ -377,10 +434,11 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
   const live = ready && source?.kind === 'file'
   const Player = source?.kind === 'youtube' ? YouTubePlayer : FilePlayer
   const hint = state.error || note || (style && source?.kind === 'youtube' ? 'Live looks work on direct video files only.' : '')
-  const busy = job?.status === 'rendering' || job?.status === 'transferring'
+  const busy = job?.status === 'rendering' || job?.status === 'transferring' || cuttingNow
   const canTransfer = Boolean(localFile) || (source?.kind === 'file' && /^https?:\/\//i.test(source.value))
   const canRender = Boolean(localFile && style) && !busy
   const canRestyle = canTransfer && Boolean(style || text.trim()) && !busy
+  const canCut = Boolean(localFile || linkForCut) && !busy
 
   return (
     <MotionConfig reducedMotion="user">
@@ -546,6 +604,34 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
           </motion.button>
         </div>
 
+        {/* timestamp cutting: tell it where to cut, get that range back as an MP4 */}
+        <form
+          className="flex items-center gap-2 rounded-full bg-[#F4F4F9] py-1 pr-1 pl-4 dark:bg-[#1C1C1C]"
+          onSubmit={(e) => {
+            e.preventDefault()
+            void runCut(cutNote)
+          }}
+        >
+          <input
+            value={cutNote}
+            onChange={(e) => setCutNote(e.target.value)}
+            aria-label="Where to cut"
+            placeholder="Cut from 0:05 to 0:12"
+            className="min-w-0 flex-1 bg-transparent py-2 text-[13px] font-medium text-black outline-none placeholder:text-[#868593] dark:text-white"
+          />
+          <motion.button
+            type="submit"
+            disabled={!canCut}
+            whileHover={canCut ? { scale: 1.04 } : undefined}
+            whileTap={canCut ? { scale: 0.94 } : undefined}
+            transition={TAP}
+            title={!localFile && !linkForCut ? 'Upload a clip or paste a link first' : 'Cut the clip to the timestamps you name'}
+            className="shrink-0 cursor-pointer rounded-full bg-[#FC087D] px-4 py-2 text-[13px] font-semibold text-white disabled:cursor-default disabled:opacity-35"
+          >
+            {cuttingNow ? 'Cutting…' : 'Cut by timestamps'}
+          </motion.button>
+        </form>
+
         <div className="flex min-h-6 flex-col items-center gap-1">
           <AnimatePresence initial={false}>
             {job && (
@@ -569,7 +655,7 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
           </AnimatePresence>
         </div>
 
-        {job?.url && (job.status === 'rendered' || job.status === 'transferred') && (
+        {job?.url && (job.status === 'rendered' || job.status === 'transferred' || job.status === 'cut') && (
           <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={SWAP} className="space-y-2">
             <div className="relative aspect-video overflow-hidden rounded-[28px] border border-black/[0.08] bg-black dark:border-white/10">
               <video key={job.url} src={job.url} controls playsInline className="h-full w-full object-contain" />
@@ -605,7 +691,7 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
           onSubmit={send}
           efforts={EFFORTS}
           hint="Hold for more styles"
-          placeholder={['Paste a video or YouTube link', 'Make it feel retro', 'Something cinematic', 'Dreamy and minimal']}
+          placeholder={['Paste a video link', 'Make it feel retro', 'Cut from 0:05 to 0:12', 'Dreamy and minimal']}
           inputProps={{ 'aria-label': 'Link or style' }}
           actions={
             <motion.button type="button" aria-label="Upload a clip" whileTap={{ scale: 0.88 }} transition={TAP} onClick={() => picker.current?.click()} className="grid size-9 cursor-pointer place-items-center rounded-full bg-black/[0.06] text-xl text-[#868593] hover:text-black dark:bg-white/[0.08] dark:hover:text-white">

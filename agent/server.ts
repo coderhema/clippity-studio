@@ -8,10 +8,12 @@ import { tmpdir } from 'node:os'
 import { dirname, extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { resolveSuggest } from './agent.js'
+import { cutModelEnabled, planCut } from './cut-plan.js'
 import { HF_SETUP_URL, hfEnabled, transferVideo } from './connectors/huggingface.js'
 import { nvidiaEnabled } from './connectors/nvidia.js'
 import { memoryEnabled, remember } from './connectors/pinecone.js'
-import { MAX_UPLOAD_BYTES, VideoError, grabFrame, probeVideo, renderStyle } from './render.js'
+import { MAX_UPLOAD_BYTES, VideoError, cutVideo, grabFrame, probeVideo, renderStyle } from './render.js'
+import { fetchSource } from './source.js'
 import { STYLES } from './styles.js'
 
 const app = new Hono()
@@ -31,6 +33,8 @@ app.get('/health', (c) =>
     chat: chatMode(),
     memory: memoryEnabled(),
     transfer: hfEnabled(),
+    cut: true,
+    cutModel: cutModelEnabled(),
   }),
 )
 
@@ -83,6 +87,95 @@ app.post('/render', async (c) => {
     if (err instanceof VideoError) return c.json({ error: err.message }, err.status)
     console.error('render failed:', err)
     return c.json({ error: 'The render failed on the video service.' }, 500)
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => {})
+  }
+})
+
+// Timestamp cutting: give it a clip (upload, base64 data URI or a link —
+// YouTube and friends are fetched with yt-dlp) and an instruction like
+// "cut from 0:05 to 0:12 and 0:30-0:40". The instruction becomes keep-ranges
+// (parser or NVIDIA), ffmpeg trims and joins them, and the MP4 comes back with
+// the resolved ranges in the x-cut-segments header.
+app.post('/cut', async (c) => {
+  const declared = Number(c.req.header('content-length') || 0)
+  if (declared > MAX_UPLOAD_BYTES + 1024 * 1024) return c.json({ error: TOO_LARGE }, 413)
+
+  let instruction = ''
+  let url = ''
+  let upload: File | null = null
+  let dataUri = ''
+  const type = c.req.header('content-type') || ''
+  if (type.includes('multipart/form-data')) {
+    let form: FormData
+    try {
+      form = await c.req.formData()
+    } catch {
+      return c.json({ error: 'Expected a multipart form with a video "file" and an "instruction".' }, 400)
+    }
+    const f = form.get('file')
+    if (f instanceof File && f.size > 0) upload = f
+    instruction = typeof form.get('instruction') === 'string' ? (form.get('instruction') as string) : ''
+    url = typeof form.get('url') === 'string' ? ((form.get('url') as string) || '').trim() : ''
+    dataUri = typeof form.get('video') === 'string' ? ((form.get('video') as string) || '').trim() : ''
+  } else {
+    let body: { url?: unknown; video?: unknown; instruction?: unknown }
+    try {
+      body = await c.req.json()
+    } catch {
+      return c.json({ error: 'Expected JSON with "url" (or "video") and "instruction".' }, 400)
+    }
+    instruction = typeof body?.instruction === 'string' ? body.instruction : ''
+    url = typeof body?.url === 'string' ? body.url.trim() : ''
+    dataUri = typeof body?.video === 'string' ? body.video.trim() : ''
+  }
+
+  if (!instruction.trim()) return c.json({ error: 'Say where to cut, for example "0:05 to 0:12".' }, 422)
+  if (upload && upload.size > MAX_UPLOAD_BYTES) return c.json({ error: TOO_LARGE }, 413)
+  if (dataUri && dataUri.length > MAX_TRANSFER_CHARS) return c.json({ error: 'That clip is too large to upload. Try a shorter one.' }, 413)
+  if (!upload && !url && !dataUri) return c.json({ error: 'Give a video link or upload a clip to cut.' }, 422)
+
+  const dir = await mkdtemp(join(tmpdir(), 'clippity-cut-'))
+  try {
+    let inputPath: string
+    if (upload) {
+      const ext = extname(upload.name || '').toLowerCase()
+      inputPath = join(dir, TEMP_EXT.test(ext) ? `input${ext}` : 'input.bin')
+      await writeFile(inputPath, new Uint8Array(await upload.arrayBuffer()))
+    } else if (dataUri) {
+      if (!DATA_URI.test(dataUri)) return c.json({ error: "'video' must be a base64 video data URI." }, 422)
+      inputPath = join(dir, 'input.bin')
+      await writeFile(inputPath, Buffer.from(dataUri.slice(dataUri.indexOf(',') + 1), 'base64'))
+    } else {
+      inputPath = await fetchSource(url, dir)
+    }
+
+    const info = await probeVideo(inputPath)
+    if (!(info.duration > 0)) return c.json({ error: "Couldn't measure that clip, so timestamps can't be resolved." }, 422)
+    const plan = await planCut(instruction.trim(), info.duration)
+    if (plan.segments.length === 0) {
+      return c.json({ error: `Couldn't find a time range in that instruction. Try "0:05 to 0:12" — the clip is ${Math.round(info.duration)}s long.` }, 422)
+    }
+
+    const outputPath = join(dir, 'cut.mp4')
+    await cutVideo(inputPath, outputPath, plan.segments)
+    const mp4 = await readFile(outputPath)
+    const span = plan.segments.reduce((n, s) => n + (s.end - s.start), 0)
+    return c.body(new Uint8Array(mp4), 200, {
+      'content-type': 'video/mp4',
+      'content-length': String(mp4.byteLength),
+      'content-disposition': 'attachment; filename="clippit-cut.mp4"',
+      'cache-control': 'no-store',
+      'access-control-expose-headers': 'x-cut-segments,x-cut-source,x-cut-duration',
+      'x-cut-segments': JSON.stringify(plan.segments),
+      'x-cut-source': plan.source,
+      'x-cut-duration': String(Math.round(info.duration * 100) / 100),
+      'x-cut-output': String(Math.round(span * 100) / 100),
+    })
+  } catch (err) {
+    if (err instanceof VideoError) return c.json({ error: err.message }, err.status)
+    console.error('cut failed:', err)
+    return c.json({ error: 'The cut failed on the video service.' }, 500)
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => {})
   }
@@ -208,7 +301,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 const STATIC_DIR = process.env.STATIC_DIR || join(here, 'dist')
 const INDEX_HTML = join(STATIC_DIR, 'index.html')
 const hasStatic = existsSync(INDEX_HTML)
-const API_PATHS = ['/health', '/suggest', '/remember', '/transfer', '/render']
+const API_PATHS = ['/health', '/suggest', '/remember', '/transfer', '/render', '/cut']
 
 if (hasStatic) {
   app.use(

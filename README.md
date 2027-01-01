@@ -17,9 +17,11 @@ the built frontend and the API from one origin, so the browser calls
 ```
 src/                        the Vite + React frontend (the editor UI)
 agent/                      the Node + Hono agent that turns a prompt into styles
-  server.ts                 routes: /health, /suggest, /remember, /render, /transfer
+  server.ts                 routes: /health, /suggest, /remember, /render, /transfer, /cut
   agent.ts                  picks the chat connector + blends Pinecone style memory
-  render.ts                 real editing: the nine looks rendered with ffmpeg
+  render.ts                 real editing: the nine looks rendered with ffmpeg, plus timestamp cuts
+  cut-plan.ts               timestamp parser ("0:05-0:12", "cut out 0:02", "last 5 seconds") + LLM fallback
+  source.ts                 fetches a link: direct video download, or yt-dlp for pages like YouTube
   connectors/nvidia.ts      Nemotron Lightning suggestions (key or Sprites gateway)
   connectors/pinecone.ts    style memory: embed, remember, recall
   connectors/huggingface.ts AI restyling via Hugging Face Inference Providers (fal-ai queue, Wan 2.2 I2V)
@@ -49,8 +51,8 @@ npm install
 npm run dev        # listens on http://localhost:8787
 ```
 
-The Vite dev server proxies `/suggest`, `/remember`, `/render`, `/transfer` and
-`/health` to the agent on `:8787`, so no `VITE_AGENT_URL` is needed for local
+The Vite dev server proxies `/suggest`, `/remember`, `/render`, `/transfer`,
+`/cut` and `/health` to the agent on `:8787`, so no `VITE_AGENT_URL` is needed for local
 development. With no model credentials the agent uses the deterministic keyword
 matcher, so it works offline. Rendering (`/render`) needs `ffmpeg` and `ffprobe`
 on `PATH` (already installed on the sprite); restyling (`/transfer`) works once
@@ -105,13 +107,38 @@ calls its own origin, which is the same sprite URL.
   returned as a data URI: `{ video, model }`. Returns `501 { error, setupUrl }`
   until Hugging Face is connected (or `HF_TOKEN` is set); `422` for unreadable
   clips, `502`/`504` on provider failure or timeout.
-- **`GET /health`** → `{ ok, service, chat: 'nvidia'|'openai'|'local', memory, transfer }`
-  where `transfer` is true when Hugging Face is configured.
+- **`POST /cut`** — timestamp cutting. Multipart (`file` upload + `instruction`)
+  or JSON `{ url | video (data URI), instruction }`. Direct `.mp4/.webm/.mov/...`
+  links are downloaded straight; YouTube and other pages go through `yt-dlp`.
+  The instruction is parsed deterministically first — ranges (`0:02-0:05`,
+  `0:07 to 0:09`, `1:20–1:30`, `90s`), drops ("cut out 0:02 to 0:04" keeps the
+  gaps), `first N seconds`, `last N minutes`, `from 0:10` — and only
+  instructions the parser cannot resolve fall back to the NVIDIA chat model
+  (JSON `{ segments: [{ start, end }] }`). ffmpeg trims the kept ranges, keeps
+  audio, concatenates them, and returns an H.264 MP4 with headers
+  `x-cut-segments` (`[{"start":2,"end":5}]`, in the output's playing order),
+  `x-cut-source` (`parser` | `model`), `x-cut-duration` and `x-cut-output`.
+  Limits: `CUT_MAX_SECONDS` (90), `CUT_DOWNLOAD_MB` (150), one side capped at
+  `RENDER_MAX_SIDE` (1280). Errors are JSON `{ error }`: `422` when no range can
+  be found or the site refuses server downloads, `413`/`504` for size/timeout.
+  **YouTube note:** YouTube blocks datacenter IPs ("Sign in to confirm you're
+  not a bot"), so on the sprite YouTube links return a clear `422` — upload the
+  file or use a direct video link instead.
+- **`GET /health`** → `{ ok, service, chat: 'nvidia'|'openai'|'local', memory, transfer, cut, cutModel }`
+  where `transfer` is true when Hugging Face is configured and `cutModel` when
+  the LLM cut fallback has a model available.
 
 In the UI, **Render this look** sends the loaded clip + selected style to
 `/render` and shows the result with a Download MP4 link; **Restyle with AI**
 sends the clip to `/transfer` (the selected style's instruction, or whatever you
 typed in the prompt box) and plays the returned MP4 with a Download MP4 link.
+**Cut by timestamps** (or typing a sentence with a time range into the prompt
+box while a clip is loaded) sends the clip or its link plus the instruction to
+`/cut`, then shows the resolved ranges and plays the cut MP4 with a download.
+The look cards are Eyecandy-style tiles: looping muted MP4 thumbnails
+transcoded from Eyecandy's public demo GIFs and vendored under `public/styles/`
+(so the page does not hotlink or depend on eyecannndy.com at runtime), with a
+link out to each technique on Eyecandy.
 The interface is dark-only (`.dark` on `<html>`, a deep `#0a0406` background).
 
 ### Configuration (env)

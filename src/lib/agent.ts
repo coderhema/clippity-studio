@@ -106,6 +106,48 @@ export async function renderVideo(file: File, slug: string): Promise<Blob> {
   return res.blob()
 }
 
+export type CutSegment = { start: number; end: number }
+export type CutResult = {
+  blob: Blob
+  /** Source ranges (seconds) that were kept, in playing order. */
+  segments: CutSegment[]
+  /** Source length in seconds. */
+  duration: number
+  /** How the ranges were decided: deterministic timestamp parser or the model. */
+  source: 'parser' | 'model'
+}
+
+/**
+ * Cut a clip to the timestamps named in `instruction`. `file` wins over `url`;
+ * with neither, the already-loaded link is sent. Throws AgentError with the
+ * server's message (e.g. a site that blocks server downloads).
+ */
+export async function cutVideo(input: { file?: File | null; url?: string; instruction: string }): Promise<CutResult> {
+  const base = agentUrl()
+  let res: Response
+  try {
+    if (input.file) {
+      const form = new FormData()
+      form.append('file', input.file, input.file.name || 'clip')
+      form.append('instruction', input.instruction)
+      res = await fetch(`${base}/cut`, { method: 'POST', body: form })
+    } else {
+      res = await fetch(`${base}/cut`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ url: input.url, instruction: input.instruction }),
+      })
+    }
+  } catch {
+    throw new AgentError("Couldn't reach the agent. Check your connection.", 0)
+  }
+  if (!res.ok) throw await readError(res, 'The cut failed.')
+  const segments = JSON.parse(res.headers.get('x-cut-segments') || '[]') as CutSegment[]
+  const duration = Number(res.headers.get('x-cut-duration') || 0)
+  const source = res.headers.get('x-cut-source') === 'model' ? 'model' : 'parser'
+  return { blob: await res.blob(), segments, duration, source }
+}
+
 /**
  * Restyle a clip with AI on Hugging Face Inference Providers: the agent pulls
  * one frame from the clip and an image-to-video model animates it under the
