@@ -133,8 +133,8 @@ through the Sprites connector gateway. The service only needs the gateway bases:
 | `NVIDIA_BASE_URL` | `https://integrate.api.nvidia.com/v1` | direct NVIDIA base (with `NVIDIA_API_KEY`) |
 | `NVIDIA_VLM_MODEL` | `nvidia/nemotron-3.5-lightning-30b-a3b` | chat model |
 | `OPENAI_API_KEY` | — | optional fallback chat provider |
-| `HF_GATEWAY_URL` | `https://api.sprites.dev/v1/gateway/huggingface/<id>` | Hugging Face via connector gateway (no auth header); enables `/transfer` |
-| `HF_TOKEN` | `hf_…` | direct Hugging Face token for local dev (takes precedence) |
+| `HF_GATEWAY_URL` | `https://api.sprites.dev/v1/gateway/huggingface/<id>` | Hugging Face via connector gateway (no auth header); only reaches chat/embedding routes, not fal-ai video |
+| `HF_TOKEN` | `hf_…` | direct Hugging Face token (takes precedence); required for AI restyling on the sprite |
 | `HF_ROUTER_URL` | `https://router.huggingface.co` | public Inference Providers router (used with `HF_TOKEN`) |
 | `TRANSFER_MODEL` | `Wan-AI/Wan2.2-I2V-A14B` | image-to-video model on Hugging Face (shown in the UI) |
 | `TRANSFER_PROVIDER_ID` | `fal-ai/wan/v2.2-a14b/image-to-video` | fal-ai provider route behind that model |
@@ -200,37 +200,40 @@ Service logs live at `/.sprite/logs/services/clippity-agent.log` inside the spri
 ### Enabling AI restyling (Hugging Face)
 
 `/render` works as soon as `ffmpeg` is on the sprite (`/usr/bin/ffmpeg`, already
-installed). `/transfer` stays `501` until Hugging Face is connected:
+installed). `/transfer` stays `501` until a Hugging Face credential is present.
+
+The Sprites **Hugging Face connector gateway** only allows chat completions
+and embeddings (`POST /v1/chat/completions`, `GET /v1/models`,
+`POST /hf-inference/models/<id>` for embedding models). fal-ai queue routes and
+image/video generation (`Wan-AI/Wan2.2-I2V-A14B`, `FLUX`, …) return
+`403 endpoint is not supported by the Hugging Face connector`. AI restyling on
+the sprite therefore needs a direct token:
 
 1. Create a **fine-grained** token at <https://huggingface.co/settings/tokens>
    with the **Make calls to Inference Providers** permission (`hf_…`). The
    account's Hugging Face credits pay for the routed fal-ai runs.
-2. Open <https://fly.io/dashboard/olugbemi-tolulope/sprites/connectors/new?type=huggingface&sprite=clippity-agent>
-   and paste the token.
-3. Read the connection id from the gateway list inside the sprite:
-   `fly sprites exec -s clippity-agent -- curl -sS https://api.sprites.dev/v1/gateway/list`
-   and set `HF_GATEWAY_URL=https://api.sprites.dev/v1/gateway/huggingface/<id>`
-   in the `clippity-agent` service environment. `register` replaces the
-   service of the same name, so pass the full environment each time:
+2. Set `HF_TOKEN` in the `clippity-agent` service environment (it takes
+   precedence over `HF_GATEWAY_URL`). On Sprites 1 a service's env can only be
+   replaced by recreating it: write the full service JSON (name, cmd, args,
+   env with every existing variable plus `HF_TOKEN`, dir, http_port) to a file,
+   push it to the sprite, then run `sprite-env curl -X DELETE /v1/services/clippity-agent`
+   followed by `sprite-env curl -X PUT /v1/services/clippity-agent --data-binary @<file>`.
+   Delete the body file afterwards — it contains the token.
+3. Check `curl https://clippity-agent-bqljk.sprites.app/health` reports
+   `"transfer":true`.
 
-   ```powershell
-   & $fly sprites services register clippity-agent --cwd /home/sprite/clippity-agent --port 8787 `
-     -e PORT=8787 -e PINECONE_INDEX=chit -e PINECONE_NAMESPACE=clippity-memory `
-     -e NVIDIA_GATEWAY_URL=https://api.sprites.dev/v1/gateway/custom_api/<nvidia-id> `
-     -e PINECONE_BASE_URL=https://api.sprites.dev/v1/gateway/pinecone/<pinecone-id> `
-     -e HF_GATEWAY_URL=https://api.sprites.dev/v1/gateway/huggingface/<hf-id> `
-     -- /home/sprite/clippity-agent/node_modules/.bin/tsx server.ts
-   ```
-
-The sprite never sees the token once the connector holds it; the Sprites
-gateway injects it. The public router (`HF_ROUTER_URL` + `HF_TOKEN`) is only
-for local development. Until a credential is present the UI shows the setup
+`HF_TOKEN` is sent as a bearer to the public router (`HF_ROUTER_URL`, default
+`https://router.huggingface.co`); the sprite does not go through the connector
+gateway for restyling. Until a credential is present the UI shows the setup
 link when a restyle is requested.
 
 ## Security
 
 - Never commit an API key. Fly.io token: stored in `~/.fly` by `fly auth login`.
-- Model and Pinecone credentials stay in the Fly connectors; the gateway attaches
-  them, so the sprite's env and filesystem only hold connection gateway URLs.
+- NVIDIA and Pinecone credentials stay in the Fly connectors; the gateway attaches
+  them, so the sprite's env only holds those connection gateway URLs. The
+  Hugging Face token (`HF_TOKEN`) is stored in the sprite service env only and
+  is never committed; revoke it at <https://huggingface.co/settings/tokens> if
+  it is exposed.
 - The browser-facing `VITE_AGENT_URL` is not a secret. Do not put provider keys
   in any `VITE_*` variable — those are bundled into the client.
