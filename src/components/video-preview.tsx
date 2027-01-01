@@ -393,7 +393,7 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
             animate={{ backgroundPositionX: ['100%', '0%'] }}
             transition={{ duration: 3.5, repeat: Infinity, ease: 'linear', repeatDelay: 1.5 }}
           >
-            Clippity
+            Clippit
           </motion.h1>
         </header>
 
