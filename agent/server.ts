@@ -164,7 +164,7 @@ app.post('/cut', async (c) => {
     return c.body(new Uint8Array(mp4), 200, {
       'content-type': 'video/mp4',
       'content-length': String(mp4.byteLength),
-      'content-disposition': 'attachment; filename="clippit-cut.mp4"',
+      'content-disposition': 'attachment; filename="clippity-cut.mp4"',
       'cache-control': 'no-store',
       'access-control-expose-headers': 'x-cut-segments,x-cut-source,x-cut-duration',
       'x-cut-segments': JSON.stringify(plan.segments),

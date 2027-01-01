@@ -64,7 +64,7 @@ export async function fetchDirect(url: string, dir: string): Promise<string> {
   try {
     res = await fetch(url, {
       redirect: 'follow',
-      headers: { 'user-agent': 'Mozilla/5.0 (compatible; Clippit/1.0; +https://github.com/coderhema/clippity-studio)', accept: 'video/*,*/*;q=0.8' },
+      headers: { 'user-agent': 'Mozilla/5.0 (compatible; Clippity/1.0; +https://github.com/coderhema/clippity-studio)', accept: 'video/*,*/*;q=0.8' },
       signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
     })
   } catch (err) {

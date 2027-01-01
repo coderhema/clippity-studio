@@ -382,7 +382,7 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
         status: 'cut',
         detail: `${ranges} · ${Math.round(result.duration)}s source`,
         url,
-        download: 'clippit-cut.mp4',
+        download: 'clippity-cut.mp4',
       })
     } catch (err) {
       if (run !== runRef.current) return
@@ -451,7 +451,7 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
             animate={{ backgroundPositionX: ['100%', '0%'] }}
             transition={{ duration: 3.5, repeat: Infinity, ease: 'linear', repeatDelay: 1.5 }}
           >
-            Clippit
+            Clippity
           </motion.h1>
         </header>
 
