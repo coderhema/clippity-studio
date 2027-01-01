@@ -1,0 +1,50 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@font-face {
+  font-family: "OpenRunde";
+  src: url("./fonts/OpenRunde-Medium.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "OpenRunde";
+  src: url("./fonts/OpenRunde-Semibold.woff2") format("woff2");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@theme {
+  --color-paper: #ffffff;
+  --color-night: #0a0406;
+  --color-ink: #14070a;
+  --color-ember: #ff4a1c;
+  --color-pollen: #ffb52e;
+  --color-petal: #ff9ec2;
+  --color-cobalt: #1330e0;
+
+  --font-open-runde: "OpenRunde", ui-rounded, system-ui, sans-serif;
+}
+
+:root {
+  --font-open-runde: "OpenRunde", ui-rounded, system-ui, sans-serif;
+}
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+  body {
+    font-family: var(--font-open-runde);
+    color: var(--color-ink);
+    background: var(--color-paper);
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-pollen);
+    outline-offset: 3px;
+  }
+}

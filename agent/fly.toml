@@ -1,0 +1,35 @@
+# STALE: Fly Machines config, kept for reference only.
+#
+# The clippity-agent sprite runs on Sprites 1, where `fly deploy` is not used:
+# the agent is pushed with `fly sprites file push` and run as a `sprite-env
+# services` HTTP service. See "Deploying to the Sprite" in the root README.
+# On that sprite, credentials come from Fly connectors through the Sprites
+# gateway (NVIDIA_GATEWAY_URL, PINECONE_BASE_URL) and no keys are set here.
+# NVIDIA_API_KEY is only needed for direct mode / Cosmos3 /transfer.
+
+app = "clippity-agent"
+primary_region = "ams"
+
+[build]
+  dockerfile = "agent/Dockerfile"
+  context = "agent"
+
+[env]
+  PORT = "8787"
+  # Filled by the Sprites connector at runtime; never commit a real key.
+  # NVIDIA key powers both Nemotron Lightning (suggestions) and Cosmos3 (transfer).
+  NVIDIA_API_KEY = ""
+  # Optional override (defaults are the NVIDIA-hosted endpoints below).
+  NVIDIA_VLM_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
+  NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
+  NVIDIA_COSMOS_URL = "https://ai.api.nvidia.com/v1/cosmos/nvidia/cosmos3-nano"
+  OPENAI_API_KEY = ""
+
+[[services]]
+  internal_port = 8787
+  protocol = "tcp"
+
+  [[services.ports]]
+    port = 443
+    handlers = ["http"]
+    force_https = true

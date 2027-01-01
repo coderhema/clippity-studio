@@ -1,0 +1,20 @@
+{
+  "name": "clippity-agent",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch server.ts",
+    "start": "tsx server.ts",
+    "build": "npx tsc -p tsconfig.agent.json"
+  },
+  "dependencies": {
+    "@hono/node-server": "2.2.0",
+    "hono": "5.0.8"
+  },
+  "devDependencies": {
+    "@types/node": "22.15.30",
+    "tsx": "4.23.18",
+    "typescript": "5.8.3"
+  }
+}
