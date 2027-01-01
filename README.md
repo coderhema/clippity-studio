@@ -4,9 +4,9 @@ An agentic video editor. Paste a clip or a YouTube link, tell the agent how you
 want it to feel — *"make it feel retro"*, *"something cinematic"* — and it
 suggests a deck of edit styles with live canvas previews.
 
-Built with React 19, Vite, TypeScript, and Tailwind v4. The UI (components) is
-ported from a Rare UI–inspired design, and the style-suggestion agent is a small
-Node + Hono service that runs on a Fly.io **Sprite** (`clippity-agent`).
+Built with React 19, Vite, TypeScript, and Tailwind v4. The interface is a
+custom dark editor, and the style-suggestion agent is a small Node + Hono
+service that runs on a Fly.io **Sprite** (`clippity-agent`).
 
 **Live:** <https://clippity-agent-bqljk.sprites.app> — the sprite serves both
 the built frontend and the API from one origin, so the browser calls
@@ -22,7 +22,7 @@ agent/                      the Node + Hono agent that turns a prompt into style
   render.ts                 real editing: the nine looks rendered with ffmpeg
   connectors/nvidia.ts      Nemotron Lightning suggestions (key or Sprites gateway)
   connectors/pinecone.ts    style memory: embed, remember, recall
-  connectors/replicate.ts   video-to-video restyling (Wan 2.7 Video Edit on Replicate)
+  connectors/huggingface.ts AI restyling via Hugging Face Inference Providers (fal-ai queue, Wan 2.2 I2V)
   connectors/openai.ts      OpenAI-compatible fallback adapter
   rank.ts                   deterministic keyword matcher (offline fallback)
   styles.ts                 the 9-style catalogue shared contract
@@ -54,7 +54,7 @@ The Vite dev server proxies `/suggest`, `/remember`, `/render`, `/transfer` and
 development. With no model credentials the agent uses the deterministic keyword
 matcher, so it works offline. Rendering (`/render`) needs `ffmpeg` and `ffprobe`
 on `PATH` (already installed on the sprite); restyling (`/transfer`) works once
-Replicate is connected.
+Hugging Face is connected (or `HF_TOKEN` is set).
 
 To run the whole thing as one server locally (what the sprite runs):
 
@@ -90,21 +90,29 @@ calls its own origin, which is the same sprite URL.
   1280), up to `RENDER_MAX_SECONDS` (default 30) kept, audio preserved. Errors
   are JSON `{ error }`: `422` for non-video/unknown slug, `413` over
   `MAX_UPLOAD_MB` (default 80), `504` on timeout.
-- **`POST /transfer`** — video-to-video restyling with
-  `wan-video/wan-2.7-videoedit` on Replicate. JSON body
+- **`POST /transfer`** — AI restyling with **Hugging Face Inference Providers**
+  (paid from the account's Hugging Face credits; no Replicate involved).
+  Hugging Face hosts no video-in/video-out model, so restyling works from one
+  representative frame: ffmpeg grabs a frame from the clip (0.5 s in, capped
+  at `TRANSFER_FRAME_SIDE`, default 768 px, written as JPEG), and the
+  image-to-video model animates it under the instruction. The default model is
+  `Wan-AI/Wan2.2-I2V-A14B` through the fal-ai queue route
+  (`fal-ai/wan/v2.2-a14b/image-to-video`, resolution `480p`). JSON body
   `{ video, style?, prompt? }` where `video` is a base64 data URI or public
   URL; `style` names a catalogued look and/or `prompt` describes the change.
-  Data URIs are normalised first (720p H.264 MP4, 2–10 s, shorter clips looped),
-  then the prediction is created and polled until it returns the edited MP4
-  URL: `{ video, model }`. Returns `501 { error, setupUrl }` until Replicate is
-  connected (or a token is set); `502`/`504` on provider failure.
+  The job is submitted to `POST {base}/fal-ai/{providerId}?_subdomain=queue`,
+  polled at `…/status` until `COMPLETED`, then the result MP4 is downloaded and
+  returned as a data URI: `{ video, model }`. Returns `501 { error, setupUrl }`
+  until Hugging Face is connected (or `HF_TOKEN` is set); `422` for unreadable
+  clips, `502`/`504` on provider failure or timeout.
 - **`GET /health`** → `{ ok, service, chat: 'nvidia'|'openai'|'local', memory, transfer }`
-  where `transfer` is true when Replicate is configured.
+  where `transfer` is true when Hugging Face is configured.
 
 In the UI, **Render this look** sends the loaded clip + selected style to
 `/render` and shows the result with a Download MP4 link; **Restyle with AI**
 sends the clip to `/transfer` (the selected style's instruction, or whatever you
-typed in the prompt box) and plays the returned MP4.
+typed in the prompt box) and plays the returned MP4 with a Download MP4 link.
+The interface is dark-only (`.dark` on `<html>`, a deep `#0a0406` background).
 
 ### Configuration (env)
 
@@ -125,15 +133,18 @@ through the Sprites connector gateway. The service only needs the gateway bases:
 | `NVIDIA_BASE_URL` | `https://integrate.api.nvidia.com/v1` | direct NVIDIA base (with `NVIDIA_API_KEY`) |
 | `NVIDIA_VLM_MODEL` | `nvidia/nemotron-3.5-lightning-30b-a3b` | chat model |
 | `OPENAI_API_KEY` | — | optional fallback chat provider |
-| `REPLICATE_GATEWAY_URL` | `https://api.sprites.dev/v1/gateway/replicate/<id>` | Replicate via connector gateway (no auth header); enables `/transfer` |
-| `REPLICATE_API_TOKEN` | `r8_…` | direct Replicate token for local dev (takes precedence) |
-| `TRANSFER_MODEL` | `wan-video/wan-2.7-videoedit` | video-to-video model on Replicate |
-| `TRANSFER_RESOLUTION` | `720p` | output resolution (`720p` or `1080p`) |
-| `TRANSFER_TIMEOUT_MS` | `240000` | how long to wait for a prediction |
-| `FFMPEG_PATH` / `FFPROBE_PATH` | `ffmpeg` / `ffprobe` | binaries used by `/render` and clip prep |
+| `HF_GATEWAY_URL` | `https://api.sprites.dev/v1/gateway/huggingface/<id>` | Hugging Face via connector gateway (no auth header); enables `/transfer` |
+| `HF_TOKEN` | `hf_…` | direct Hugging Face token for local dev (takes precedence) |
+| `HF_ROUTER_URL` | `https://router.huggingface.co` | public Inference Providers router (used with `HF_TOKEN`) |
+| `TRANSFER_MODEL` | `Wan-AI/Wan2.2-I2V-A14B` | image-to-video model on Hugging Face (shown in the UI) |
+| `TRANSFER_PROVIDER_ID` | `fal-ai/wan/v2.2-a14b/image-to-video` | fal-ai provider route behind that model |
+| `TRANSFER_RESOLUTION` | `480p` | generated clip resolution (`480p`, `580p` or `720p`) |
+| `TRANSFER_TIMEOUT_MS` / `TRANSFER_POLL_MS` | `300000` / `1500` | generation budget and queue poll interval |
+| `TRANSFER_FRAME_SIDE` / `TRANSFER_FRAME_TIMEOUT_MS` | `768` / `30000` | size cap and ffmpeg time limit for the starting frame |
+| `FFMPEG_PATH` / `FFPROBE_PATH` | `ffmpeg` / `ffprobe` | binaries used by `/render` and frame capture |
 | `MAX_UPLOAD_MB` | `80` | upload cap for `/render` |
 | `RENDER_MAX_SIDE` / `RENDER_MAX_SECONDS` | `1280` / `30` | render size and length caps |
-| `RENDER_TIMEOUT_MS` / `TRANSFER_PREP_TIMEOUT_MS` | `120000` / `60000` | ffmpeg time limits for render / pre-upload transcode |
+| `RENDER_TIMEOUT_MS` | `120000` | ffmpeg time limit for render |
 
 NVIDIA's hosted embedding models (`nemotron-3.5-embed-*`) are currently
 `DEGRADED`/404, so style memory uses Pinecone's `llama-text-embed-v2` instead.
@@ -186,22 +197,35 @@ foreach ($f in 'package.json','package-lock.json','tsconfig.agent.json','server.
 Service logs live at `/.sprite/logs/services/clippity-agent.log` inside the sprite.
 `fly sprites exec -s clippity-agent -- curl -sS http://127.0.0.1:8787/health` checks it from inside.
 
-### Enabling video-to-video (Replicate)
+### Enabling AI restyling (Hugging Face)
 
 `/render` works as soon as `ffmpeg` is on the sprite (`/usr/bin/ffmpeg`, already
-installed). `/transfer` stays `501` until Replicate is connected:
+installed). `/transfer` stays `501` until Hugging Face is connected:
 
-1. Create a token at <https://replicate.com/account/api-tokens> (`r8_…`).
-2. Open <https://fly.io/dashboard/olugbemi-tolulope/sprites/connectors/new?type=replicate&sprite=clippity-agent>
+1. Create a **fine-grained** token at <https://huggingface.co/settings/tokens>
+   with the **Make calls to Inference Providers** permission (`hf_…`). The
+   account's Hugging Face credits pay for the routed fal-ai runs.
+2. Open <https://fly.io/dashboard/olugbemi-tolulope/sprites/connectors/new?type=huggingface&sprite=clippity-agent>
    and paste the token.
 3. Read the connection id from the gateway list inside the sprite:
    `fly sprites exec -s clippity-agent -- curl -sS https://api.sprites.dev/v1/gateway/list`
-   and set `REPLICATE_GATEWAY_URL=https://api.sprites.dev/v1/gateway/replicate/<id>`
-   in the `clippity-agent` service environment, then restart it.
+   and set `HF_GATEWAY_URL=https://api.sprites.dev/v1/gateway/huggingface/<id>`
+   in the `clippity-agent` service environment. `register` replaces the
+   service of the same name, so pass the full environment each time:
 
-Replicate bills per prediction; the sprite never sees the token once the
-connector holds it. Until then the UI shows the setup link when a restyle is
-requested.
+   ```powershell
+   & $fly sprites services register clippity-agent --cwd /home/sprite/clippity-agent --port 8787 `
+     -e PORT=8787 -e PINECONE_INDEX=chit -e PINECONE_NAMESPACE=clippity-memory `
+     -e NVIDIA_GATEWAY_URL=https://api.sprites.dev/v1/gateway/custom_api/<nvidia-id> `
+     -e PINECONE_BASE_URL=https://api.sprites.dev/v1/gateway/pinecone/<pinecone-id> `
+     -e HF_GATEWAY_URL=https://api.sprites.dev/v1/gateway/huggingface/<hf-id> `
+     -- /home/sprite/clippity-agent/node_modules/.bin/tsx server.ts
+   ```
+
+The sprite never sees the token once the connector holds it; the Sprites
+gateway injects it. The public router (`HF_ROUTER_URL` + `HF_TOKEN`) is only
+for local development. Until a credential is present the UI shows the setup
+link when a restyle is requested.
 
 ## Security
 

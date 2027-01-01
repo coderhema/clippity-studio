@@ -12,7 +12,7 @@ import type { Style } from './styles'
 import { suggestStyles } from './styles'
 
 export type TransferResult = {
-  /** URL of the edited MP4, playable straight in a <video>. */
+  /** Restyled MP4 (data URI) or URL, playable straight in a <video>. */
   video: string
   model?: string
 }
@@ -107,12 +107,14 @@ export async function renderVideo(file: File, slug: string): Promise<Blob> {
 }
 
 /**
- * Restyle a clip with an instruction-driven AI video editor.
+ * Restyle a clip with AI on Hugging Face Inference Providers: the agent pulls
+ * one frame from the clip and an image-to-video model animates it under the
+ * instruction.
  *
  * `video` is the source clip (base64 data URI from the browser, or a public
  * URL). `style` names a catalogued look and `prompt` describes the edit; at
- * least one is required. Throws AgentError (with `setupUrl` when the service is
- * not connected yet) — the caller decides how to surface it.
+ * least one is required. Throws AgentError (with `setupUrl` when Hugging Face
+ * is not connected yet) — the caller decides how to surface it.
  */
 export async function transferVideo(input: {
   video: string

@@ -16,8 +16,8 @@ import { STYLES } from './styles.js'
  *   RENDER_MAX_SIDE        default `1280` (longest side of the rendered MP4)
  *   RENDER_MAX_SECONDS     default `30`   (longer clips are trimmed)
  *   RENDER_TIMEOUT_MS      default `120000`
- *   TRANSFER_MAX_SIDE      default `720`  (input to the AI video editor)
- *   TRANSFER_PREP_TIMEOUT_MS default `60000` (transcode before upload)
+ *   TRANSFER_FRAME_SIDE    default `768`  (longest side of the frame sent to the AI model)
+ *   TRANSFER_FRAME_TIMEOUT_MS default `30000`
  */
 
 const FFMPEG = process.env.FFMPEG_PATH || 'ffmpeg'
@@ -27,12 +27,8 @@ export const MAX_UPLOAD_BYTES = Number(process.env.MAX_UPLOAD_MB || 80) * 1024 *
 export const RENDER_MAX_SECONDS = Number(process.env.RENDER_MAX_SECONDS || 30)
 const RENDER_MAX_SIDE = Number(process.env.RENDER_MAX_SIDE || 1280)
 const RENDER_TIMEOUT_MS = Number(process.env.RENDER_TIMEOUT_MS || 120000)
-const TRANSFER_MAX_SIDE = Number(process.env.TRANSFER_MAX_SIDE || 720)
-const TRANSFER_TIMEOUT_MS = Number(process.env.TRANSFER_PREP_TIMEOUT_MS || 60000)
-
-// AI video edit models take 2-10 s clips; shorter inputs are looped, longer trimmed.
-const TRANSFER_MIN_SECONDS = 2
-const TRANSFER_MAX_SECONDS = 10
+const TRANSFER_FRAME_SIDE = Number(process.env.TRANSFER_FRAME_SIDE || 768)
+const TRANSFER_FRAME_TIMEOUT_MS = Number(process.env.TRANSFER_FRAME_TIMEOUT_MS || 30000)
 
 export type ErrorStatus = 400 | 413 | 422 | 500 | 504
 
@@ -227,61 +223,38 @@ export async function renderStyle(inputPath: string, outputPath: string, slug: s
 }
 
 /**
- * Normalise a clip for an AI video-to-video model: MP4 (H.264/AAC), 30 fps,
- * longest side capped, trimmed to 10 s (looped up to 2 s if shorter).
+ * Grab one representative frame for an AI restyle. Hugging Face Inference
+ * Providers has no video-in / video-out model, so the frame becomes the first
+ * frame of a freshly animated clip. `input` may be a local path or an http(s)
+ * URL; the frame is capped to `TRANSFER_FRAME_SIDE` on its longest side and
+ * written as a JPEG.
  */
-export async function prepareTransfer(inputPath: string, outputPath: string): Promise<{ duration: number }> {
-  const info = await probeVideo(inputPath)
-  const { w, h } = fit(info.width, info.height, TRANSFER_MAX_SIDE)
-
-  const seconds =
-    info.duration > 0
-      ? info.duration < TRANSFER_MIN_SECONDS
-        ? TRANSFER_MIN_SECONDS
-        : Math.min(info.duration, TRANSFER_MAX_SECONDS)
-      : TRANSFER_MAX_SECONDS
-
-  const args = ['-hide_banner', '-loglevel', 'error', '-y']
-  if (info.duration > 0 && info.duration < TRANSFER_MIN_SECONDS) args.push('-stream_loop', '-1')
-  args.push(
-    '-i',
-    inputPath,
-    '-t',
+export async function grabFrame(input: string, outputPath: string, seconds = 0): Promise<void> {
+  const args = [
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    '-y',
+    '-ss',
     String(seconds),
+    '-i',
+    input,
+    '-frames:v',
+    '1',
     '-vf',
-    `${BASE(w, h)}`,
-    '-r',
-    '30',
-    '-c:v',
-    'libx264',
-    '-preset',
-    'veryfast',
-    '-crf',
-    '27',
-    '-pix_fmt',
-    'yuv420p',
-    '-movflags',
-    '+faststart',
-    '-map',
-    '0:v:0',
-    '-map',
-    '0:a?',
-    '-c:a',
-    'aac',
-    '-b:a',
-    '96k',
+    `scale='min(${TRANSFER_FRAME_SIDE},iw)':-2`,
+    '-q:v',
+    '3',
     outputPath,
-  )
+  ]
 
   try {
-    await capture(FFMPEG, args, TRANSFER_TIMEOUT_MS)
+    await capture(FFMPEG, args, TRANSFER_FRAME_TIMEOUT_MS)
   } catch (err) {
     if (err instanceof VideoError && err.status === 504) {
-      throw new VideoError(504, 'Preparing the clip took too long. Try a shorter clip.')
+      throw new VideoError(504, 'Reading a frame from the clip took too long. Try a shorter clip.')
     }
-    if (err instanceof VideoError) throw new VideoError(422, "Couldn't prepare that clip for restyling.")
+    if (err instanceof VideoError) throw new VideoError(422, "Couldn't read a frame from that clip.")
     throw err
   }
-
-  return { duration: Math.min(info.duration || seconds, seconds) }
 }

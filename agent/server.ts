@@ -8,10 +8,10 @@ import { tmpdir } from 'node:os'
 import { dirname, extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { resolveSuggest } from './agent.js'
+import { HF_SETUP_URL, hfEnabled, transferVideo } from './connectors/huggingface.js'
 import { nvidiaEnabled } from './connectors/nvidia.js'
 import { memoryEnabled, remember } from './connectors/pinecone.js'
-import { REPLICATE_SETUP_URL, replicateEnabled, transferVideo } from './connectors/replicate.js'
-import { MAX_UPLOAD_BYTES, VideoError, prepareTransfer, renderStyle } from './render.js'
+import { MAX_UPLOAD_BYTES, VideoError, grabFrame, probeVideo, renderStyle } from './render.js'
 import { STYLES } from './styles.js'
 
 const app = new Hono()
@@ -30,7 +30,7 @@ app.get('/health', (c) =>
     service: 'clippity-agent',
     chat: chatMode(),
     memory: memoryEnabled(),
-    transfer: replicateEnabled(),
+    transfer: hfEnabled(),
   }),
 )
 
@@ -38,9 +38,11 @@ const VALID_SLUGS = new Set(STYLES.map((s) => s.slug))
 const MAX_UPLOAD_LABEL = `${Math.round(MAX_UPLOAD_BYTES / (1024 * 1024))} MB`
 const TOO_LARGE = `That clip is too large. Keep uploads under ${MAX_UPLOAD_LABEL}.`
 const TEMP_EXT = /^\.[a-z0-9]{1,5}$/i
-// The gateway rejects requests over 32 MB; leave headroom for the JSON envelope.
+// Base64 inflates the clip by a third; the extracted frame is far smaller.
 const MAX_TRANSFER_CHARS = 30 * 1024 * 1024
 const DATA_URI = /^data:video\/[\w.+-]+;base64,/i
+// The starting frame is taken just inside the clip so short videos still yield one.
+const FRAME_AT_SECONDS = 0.5
 
 // Real editing: upload a clip and a style slug, get back a rendered H.264 MP4
 // produced by ffmpeg on this machine (see render.ts for the look recipes).
@@ -113,13 +115,14 @@ app.post('/remember', async (c) => {
   }
 })
 
-// Video-to-video: restyle a clip with an instruction-driven AI video editor
-// (Wan 2.7 Video Edit on Replicate; see connectors/replicate.ts). The source can
-// be a data URI from the browser or a public URL. Data URIs are first
-// normalised to a 2-10 s 720p H.264 MP4, which is what the model accepts.
+// AI restyle: Hugging Face Inference Providers (see connectors/huggingface.ts)
+// has no video-in / video-out model, so one representative frame is pulled out
+// of the clip with ffmpeg and an image-to-video model animates it under the
+// written instruction. The source can be a data URI from the browser or a
+// public URL; the result comes back as a playable MP4 data URI.
 app.post('/transfer', async (c) => {
-  if (!replicateEnabled()) {
-    return c.json({ error: 'Video-to-video needs Replicate connected to this sprite.', setupUrl: REPLICATE_SETUP_URL }, 501)
+  if (!hfEnabled()) {
+    return c.json({ error: 'AI restyling needs Hugging Face connected to this sprite.', setupUrl: HF_SETUP_URL }, 501)
   }
 
   let body: { video?: unknown; reference?: unknown; style?: unknown; prompt?: unknown }
@@ -140,31 +143,32 @@ app.post('/transfer', async (c) => {
   if (!prompt) return c.json({ error: 'Describe the edit you want, or pick a style.' }, 422)
 
   try {
-    let video = source
-    if (DATA_URI.test(source)) {
-      if (source.length > MAX_TRANSFER_CHARS) {
-        return c.json({ error: 'That clip is too large for AI restyling. Try a shorter one.' }, 413)
+    const dir = await mkdtemp(join(tmpdir(), 'clippity-transfer-'))
+    try {
+      const framePath = join(dir, 'frame.jpg')
+      let local: string | null = null
+      let input = source
+      if (DATA_URI.test(source)) {
+        if (source.length > MAX_TRANSFER_CHARS) {
+          return c.json({ error: 'That clip is too large for AI restyling. Try a shorter one.' }, 413)
+        }
+        local = join(dir, 'input.bin')
+        await writeFile(local, Buffer.from(source.slice(source.indexOf(',') + 1), 'base64'))
+        input = local
+      } else if (!/^https?:\/\//i.test(source)) {
+        return c.json({ error: "'video' must be an http(s) URL or a base64 data URI." }, 422)
       }
-      const dir = await mkdtemp(join(tmpdir(), 'clippity-transfer-'))
-      try {
-        const inputPath = join(dir, 'input.bin')
-        const outputPath = join(dir, 'prepared.mp4')
-        await writeFile(inputPath, Buffer.from(source.slice(source.indexOf(',') + 1), 'base64'))
-        await prepareTransfer(inputPath, outputPath)
-        const prepared = await readFile(outputPath)
-        video = `data:video/mp4;base64,${prepared.toString('base64')}`
-      } finally {
-        await rm(dir, { recursive: true, force: true }).catch(() => {})
-      }
-      if (video.length > MAX_TRANSFER_CHARS) {
-        return c.json({ error: 'That clip is too large for AI restyling. Try a shorter one.' }, 413)
-      }
-    } else if (!/^https?:\/\//i.test(source)) {
-      return c.json({ error: "'video' must be an http(s) URL or a base64 data URI." }, 422)
-    }
 
-    const result = await transferVideo({ video, prompt })
-    return c.json(result)
+      const info = await probeVideo(input)
+      const at = info.duration > 0 ? Math.min(FRAME_AT_SECONDS, info.duration / 2) : FRAME_AT_SECONDS
+      await grabFrame(input, framePath, at)
+      const frame = await readFile(framePath)
+
+      const result = await transferVideo({ image: `data:image/jpeg;base64,${frame.toString('base64')}`, prompt })
+      return c.json(result)
+    } finally {
+      await rm(dir, { recursive: true, force: true }).catch(() => {})
+    }
   } catch (err) {
     if (err instanceof VideoError) return c.json({ error: err.message }, err.status)
     const message = err instanceof Error ? err.message : 'Unknown error'

@@ -1,6 +1,5 @@
 'use client'
 
-// Orb and design language from Rare UI: https://rareui.com
 import React, { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, MotionConfig, motion, type Transition } from 'motion/react'
 import FluidOrb from '@/components/ui/fluid-orb'
@@ -336,7 +335,7 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
       if (run !== runRef.current) return
       const result = await transferVideo({ video, style: style?.slug, prompt: typed || undefined })
       if (run !== runRef.current) return
-      setJob({ kind: 'transfer', status: 'transferred', detail: result.model, url: result.video })
+      setJob({ kind: 'transfer', status: 'transferred', detail: result.model, url: result.video, download: 'clippity-ai.mp4' })
     } catch (err) {
       if (run !== runRef.current) return
       const setupUrl = err instanceof AgentError ? err.setupUrl : undefined
@@ -540,7 +539,7 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
             whileHover={canRestyle ? { scale: 1.04 } : undefined}
             whileTap={canRestyle ? { scale: 0.94 } : undefined}
             transition={TAP}
-            title={!canTransfer ? 'Upload a clip first' : 'Restyle the clip with an AI video editor'}
+            title={!canTransfer ? 'Upload a clip first' : 'Restyle the clip with AI (Hugging Face image-to-video)'}
             className="cursor-pointer rounded-full bg-white px-4 py-2 text-[13px] font-semibold text-black shadow-sm ring-1 ring-black/[0.06] disabled:cursor-default disabled:opacity-35 dark:bg-[#262626] dark:text-white dark:ring-white/10"
           >
             {job?.status === 'transferring' ? 'Restyling…' : 'Restyle with AI'}
@@ -559,7 +558,7 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
                       <>
                         {' '}
                         <a href={job.setupUrl} target="_blank" rel="noreferrer" className="font-semibold underline">
-                          Connect Replicate
+                          Connect Hugging Face
                         </a>
                       </>
                     )}
@@ -625,10 +624,6 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
             e.target.value = ''
           }}
         />
-
-        <p className="text-center text-xs text-[#868593]">
-          Design and components from <a href="https://rareui.com" target="_blank" rel="noreferrer" className="underline">Rare UI</a>
-        </p>
       </div>
     </MotionConfig>
   )
