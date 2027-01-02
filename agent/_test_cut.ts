@@ -23,6 +23,19 @@ const cases: [string, string][] = [
   ["fast forward clip 2", "2"],
   ["montage of both clips with white flash", "2"],
   ["splice in the first 3 seconds of clip 2 as b-roll", "2"],
+  ["clip 1 with glitch, then clip 2 with thermal", "2"],
+  ["make it vintage film", "1"],
+  ["give clip 2 a golden hour grade and clip 1 night vision", "2"],
+  ["clip 1 pixelate, clip 2 pencil sketch, then neon edges", "2"],
+  ["first clip spin, second clip slow zoom", "2"],
+  ["clip 1 with slide left into clip 2", "2"],
+  ["zoom into the next clip", "2"],
+  ["iris open from clip 1 to clip 2", "2"],
+  ["pixelate transition into clip 2", "2"],
+  ["fade to white before clip 2", "2"],
+  ["window blinds into clip 2", "2"],
+  ["make it dream glow on clip 1", "2"],
+  ["handheld shake on clip 2", "2"],
 ]
 for (const [text, which] of cases) {
   const clips = which === "2" ? clips2 : clips1
@@ -44,3 +57,67 @@ const refPlain = planFromReference(clips2, { duration: 10, cuts: [0, 2, 5, 10] }
 console.log("REF-NOLOOK ->", JSON.stringify(refPlain.segments.map((s) => `${s.source}:${s.start}-${s.end}${s.effect ? ":" + s.effect : ""}`)))
 const refLook = planFromReference(clips2, { duration: 10, cuts: [0, 2, 5, 10] }, "make it look like the reference", [{ slug: "beat-sync", name: "Beat", summary: "" }, { slug: "vhs", name: "VHS", summary: "", score: 0.9 }])
 console.log("REF-LOOK ->", JSON.stringify(refLook.segments.map((s) => `${s.source}:${s.start}-${s.end}${s.effect ? ":" + s.effect : ""}`)))
+// GIF / sticker overlays: phrase, kind, position, targeting and negations.
+const overlayCases: [string, string][] = [
+  ["add a gif of fire", "1"],
+  ["add a gif of fire to clip 2", "2"],
+  ["giphy party parrot", "1"],
+  ["add a sticker of a cat in the top right", "1"],
+  ["clip 1 with vhs and a gif of fire, clip 2 with fisheye", "2"],
+  ["clip 1 and a gif of a dancing cat, clip 2 with a sticker of a heart on the bottom left", "2"],
+  ["montage of both clips with a gif of confetti and vhs", "2"],
+  ["add a reaction gif of mind blown to the whole thing", "2"],
+  ["shake on clip 1 with a meme of surprised pikachu", "2"],
+  ["clip 1 no gifs", "1"],
+  ["remove 0:02-0:04 and add a giphy of explosion", "1"],
+  ["first 2s of clip 1 with a sticker of a star in the center", "1"],
+]
+const expectedOverlays: Record<string, { overlay: string; kind: string; pos: string } | null> = {
+  "add a gif of fire": { overlay: "fire", kind: "gif", pos: "br" },
+  "add a gif of fire to clip 2": { overlay: "fire", kind: "gif", pos: "br" },
+  "giphy party parrot": { overlay: "party parrot", kind: "gif", pos: "br" },
+  "add a sticker of a cat in the top right": { overlay: "cat", kind: "sticker", pos: "tr" },
+  "montage of both clips with a gif of confetti and vhs": { overlay: "confetti", kind: "gif", pos: "br" },
+  "add a reaction gif of mind blown to the whole thing": { overlay: "mind blown", kind: "gif", pos: "br" },
+  "first 2s of clip 1 with a sticker of a star in the center": { overlay: "star", kind: "sticker", pos: "center" },
+  "clip 1 no gifs": null,
+}
+let overlayFails = 0
+for (const [text, which] of overlayCases) {
+  const clips = which === "2" ? clips2 : clips1
+  const out = parseMultiCut(text, clips) ?? []
+  const want = expectedOverlays[text]
+  const ok =
+    out.length > 0 &&
+    (want === undefined ||
+      (want === null
+        ? out.every((s) => s.overlay === undefined)
+        : out.every((s) => s.overlay === want.overlay && (s.overlayKind ?? "gif") === want.kind && (s.overlayPosition ?? "br") === want.pos)))
+  if (text.startsWith("clip 1 with vhs and a gif of fire")) {
+    const [a, b] = out
+    console.log(ok ? "OVERLAY OK" : "OVERLAY FAIL", JSON.stringify(text), "->", JSON.stringify(out.map((s) => [s.effect, s.overlay, s.overlayKind, s.overlayPosition])))
+    if (!(a?.overlay === "fire" && a.effect === "vhs" && b && b.overlay === undefined && b.effect === "fisheye")) overlayFails += 1
+    continue
+  }
+  if (text.startsWith("clip 1 and a gif of a dancing cat")) {
+    const [a, b] = out
+    const good = a?.overlay === "dancing cat" && b?.overlay === "heart" && b.overlayKind === "sticker" && b.overlayPosition === "bl"
+    console.log(good ? "OVERLAY OK" : "OVERLAY FAIL", JSON.stringify(text), "->", JSON.stringify(out.map((s) => [s.overlay, s.overlayKind, s.overlayPosition])))
+    if (!good) overlayFails += 1
+    continue
+  }
+  if (text.startsWith("remove 0:02-0:04 and add a giphy")) {
+    const good = out.length === 2 && out.every((s) => s.overlay === "explosion")
+    console.log(good ? "OVERLAY OK" : "OVERLAY FAIL", JSON.stringify(text), "->", JSON.stringify(out.map((s) => [s.start, s.end, s.overlay])))
+    if (!good) overlayFails += 1
+    continue
+  }
+  console.log(ok ? "OVERLAY OK" : "OVERLAY FAIL", JSON.stringify(text), "->", JSON.stringify(out.map((s) => s.overlay ?? null)))
+  if (!ok) overlayFails += 1
+}
+const refGif = planFromReference(clips2, { duration: 10, cuts: [0, 2, 5, 10] }, "match the cuts with a gif of fire top left")
+const refGifOk = refGif.segments.every((s) => s.overlay === "fire" && s.overlayPosition === "tl")
+console.log(refGifOk ? "OVERLAY OK" : "OVERLAY FAIL", "planFromReference overlay ->", JSON.stringify(refGif.segments.map((s) => [s.overlay, s.overlayPosition])))
+if (!refGifOk) overlayFails += 1
+console.log(overlayFails === 0 ? "ALL OVERLAY CASES PASS" : `${overlayFails} OVERLAY CASES FAILED`)
+if (overlayFails > 0) process.exitCode = 1

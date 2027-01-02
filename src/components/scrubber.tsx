@@ -19,9 +19,17 @@ function Bar({ i, pointer, on }: { i: number; pointer: MotionValue<number>; on: 
   )
 }
 
-type Props = { time: number; duration: number; disabled: boolean; onSeek: (t: number) => void; format: (t: number) => string }
+type Props = {
+  time: number
+  duration: number
+  disabled: boolean
+  onSeek: (t: number) => void
+  format: (t: number) => string
+  /** Timestamps worth showing on the track, e.g. a time being typed in the prompt box. */
+  markers?: { time: number; label: string }[]
+}
 
-export default function Scrubber({ time, duration, disabled, onSeek, format }: Props) {
+export default function Scrubber({ time, duration, disabled, onSeek, format, markers }: Props) {
   const pointer = useMotionValue(-1)
   const [hover, setHover] = useState<number | null>(null)
   const ratio = duration > 0 ? Math.min(time / duration, 1) : 0
@@ -71,6 +79,27 @@ export default function Scrubber({ time, duration, disabled, onSeek, format }: P
       {HEIGHTS.map((_, i) => (
         <Bar key={i} i={i} pointer={pointer} on={(i + 0.5) / COUNT <= ratio} />
       ))}
+      {duration > 0 &&
+        markers?.map((marker) => {
+          const at = Math.min(Math.max(marker.time / duration, 0), 1)
+          return (
+            <motion.span
+              key={`${marker.label}-${marker.time}`}
+              aria-hidden
+              initial={{ opacity: 0, y: 4 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 4 }}
+              transition={{ duration: 0.2 }}
+              style={{ left: `${at * 100}%` }}
+              className="pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2"
+            >
+              <span className="block h-9 w-[2px] rounded-full bg-[#FC087D] shadow-[0_0_10px_rgba(252,8,125,0.7)]" />
+              <span className="absolute -top-4 left-1/2 -translate-x-1/2 rounded-full bg-[#FC087D] px-1.5 py-[1px] text-[10px] font-bold tabular-nums whitespace-nowrap text-white">
+                {marker.label}
+              </span>
+            </motion.span>
+          )
+        })}
       <AnimatePresence>
         {hover !== null && (
           <motion.span

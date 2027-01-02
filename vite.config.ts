@@ -45,6 +45,10 @@ export default defineConfig({
         target: "http://localhost:8787",
         changeOrigin: true,
       },
+      "/gifs": {
+        target: "http://localhost:8787",
+        changeOrigin: true,
+      },
     },
   },
 });

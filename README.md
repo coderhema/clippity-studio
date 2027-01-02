@@ -23,12 +23,13 @@ src/                        the Vite + React frontend (the editor UI)
 agent/                      the Node + Hono agent that turns a prompt into styles
   server.ts                 routes: /health, /suggest, /remember, /render, /transfer, /cut, /library
   agent.ts                  picks the chat connector + blends Pinecone style memory
-  render.ts                 real editing: the nine looks, effects, transitions, speed/reverse, multi-source cuts
+  render.ts                 real editing: 20 looks + effects, 28 transitions, speed/reverse, GIF/sticker overlays, multi-source cuts
   cut-plan.ts               multi-clip planner: timestamps, @clip / @effect mentions, editing vocabulary, reference matching, LLM fallback
   source.ts                 fetches a link: direct video download, or yt-dlp for pages like YouTube
   connectors/nvidia.ts      Nemotron Lightning suggestions (key or Sprites gateway)
   connectors/pinecone.ts    style memory + clipping-style library (26 recipes, embed, remember, recall, seed)
   connectors/box.ts         media storage in Box (upload, folder, playback proxy)
+connectors/giphy.ts       Giphy search + download for GIF and sticker overlays
   connectors/huggingface.ts AI restyling via Hugging Face Inference Providers (fal-ai queue, Wan 2.2 I2V)
   connectors/openai.ts      OpenAI-compatible fallback adapter
   rank.ts                   deterministic keyword matcher (offline fallback)
@@ -90,9 +91,11 @@ calls its own origin, which is the same sprite URL.
   is not configured.
 - **`POST /render`** — *real* rendering. Multipart form with a video `file` and a
   `slug` from the catalogue; returns an H.264/AAC MP4 (`video/mp4`) rendered by
-  ffmpeg on the agent. Every one of the nine looks has an ffmpeg filter graph
-  (VHS scanlines, fisheye lens, kaleidoscope tile, slit-scan smear, wigglegram
-  wobble, morphing glow, trip zoom/colour drift, void vignette, cinema bars).
+  ffmpeg on the agent. Every one of the twenty looks has an ffmpeg filter graph
+  (the original nine — VHS scanlines, fisheye lens, kaleidoscope tile, slit-scan
+  smear, wigglegram wobble, morphing glow, trip zoom/colour drift, void
+  vignette, cinema bars — plus dream, film, glitch, golden hour, neon, night
+  vision, pixelate, sketch, spin, thermal and zoom).
   The clip is probed first: longest side capped at `RENDER_MAX_SIDE` (default
   1280), up to `RENDER_MAX_SECONDS` (default 30) kept, audio preserved. Errors
   are JSON `{ error }`: `422` for non-video/unknown slug, `413` over
@@ -115,7 +118,7 @@ calls its own origin, which is the same sprite URL.
 - **`POST /cut`** — the agentic editor. It streams **NDJSON** (`application/x-ndjson`):
   `{ type: "step", label, ... }` lines while working, then one
   `{ type: "result", mp4, mime, segments, source, duration, clips, cuts?, recipes, shareUrl?, ... }`
-  or `{ type: "error", error, status }` line. Validation failures (`422`: no
+  (or `picks` for Giphy overlays), or `{ type: "error", error, status }` line. Validation failures (`422`: no
   instruction, no clips, more than `MAX_CUT_CLIPS` = 8; `413`: too large) are
   plain JSON.
   - **Input.** Multipart with an ordered list of `clip` fields: each is a File,
@@ -135,19 +138,34 @@ calls its own origin, which is the same sprite URL.
   - **Planner.** The instruction is parsed deterministically first: ranges
     (`0:02-0:05`, `0:07 to 0:09`, `1:20–1:30`, `90s`), drops ("cut out 0:02 to
     0:04" keeps the gaps), `first N seconds`, `last N minutes`, `from 0:10`;
-    `@clipN` targets and `@effect` mentions; effects (the nine looks plus
-    `punch-in` and `shake`), speed, reverse, transitions (`dissolve`, `whip`,
-    `flash`, `fade`) and montage/supercut/trailer keywords. Empty text with
+    `@clipN` targets and `@effect` mentions; effects (the 20 looks plus
+    `punch-in` and `shake`), speed, reverse, transitions (28 of them: cuts like
+    `dissolve`, `whip`, `flash`, `fade`, plus slide, blinds, squeeze, radial,
+    iris, cover, reveal, smooth left/right, zoom and more) and
+    montage/supercut/trailer keywords. GIF/sticker overlays are parsed too:
+    *"add a gif of fire"*, *"giphy party parrot"*, *"sticker of a cat in the top
+    right"* (positions: bottom-right default, bottom-left, top-right, top-left,
+    centre), negations like *"no gifs"*, and the NVIDIA model prompt carries the
+    same `overlay` / `overlayKind` / `overlayPosition` fields. Empty text with
     several clips keeps everything (a plain join). When the instruction asks to
     match a reference ("look like this https://…", "match the cuts / pacing /
     rhythm"), the reference is fetched and analysed with ffmpeg scene detection
     (`detectCuts`) and the sources are cut on its rhythm. Only unresolved
     instructions fall back to the NVIDIA chat model; anything still unplanned
     ends in `keepAll`.
+  - **Overlays (Giphy).** Requested GIFs and stickers are searched on Giphy
+    (stickers prefer the alpha GIF, GIFs prefer the MP4; `GIPHY_API_KEY` is
+    optional because a public beta key is used when it is unset), downloaded
+    and composited over the scene at 32% of the frame width with ffmpeg
+    `overlay` (`-ignore_loop 0` for GIFs, `-stream_loop -1` for MP4s),
+    unaffected by the look or the audio. Each search is a step line in the
+    stream; a missing GIF degrades to a scene without it and is reported in
+    `picks` (only successes) and the UI. Overlay failures never fail the edit.
   - **Render.** ffmpeg renders each scene (trim, look/effect, speed 0.25–4,
-    reverse, transition), then joins them. The result carries `segments`
-    (`[{ source, start, end, effect?, speed?, reverse?, transition? }]`),
-    `source` (`parser` | `model` | `reference`), `clips` metadata and `cuts`.
+    reverse, transition, overlay), then joins them. The result carries `segments`
+    (`[{ source, start, end, effect?, speed?, reverse?, transition?, overlay?,
+    overlayKind?, overlayPosition? }]`), `picks`, `source` (`parser` | `model` |
+    `reference`), `clips` metadata and `cuts`.
   - **Box storage.** When Box is connected the finished MP4 is uploaded into
     the `clippity` folder; the result carries `boxFileId` and `boxUrl` (the
     `https://app.box.com/file/<id>` link). A shared link (`shareUrl`) is only
@@ -169,29 +187,42 @@ calls its own origin, which is the same sprite URL.
   `clippity` folder, passing `Range` through (206 for partial content) so the
   browser can seek it. `?download=1` adds a `Content-Disposition: attachment`
   header. Returns 404 when Box is not connected or the id is not valid.
-- **`GET /health`** → `{ ok, service, chat: 'nvidia'|'openai'|'local', memory, library, recipes, transfer, box, cut, cutModel }`
+- **`GET /gifs/search?q=&type=gifs|stickers&limit=`** and **`GET /gifs/trending`** —
+  Giphy search/trending mapped to `{ id, title, kind, page, gif, mp4, still, width, height }`.
+  **`GET /gifs/file/:id?type=gif|mp4|still`** streams a Giphy animation or still
+  through the agent so the editor can preview picks without third-party scripts.
+- **`GET /health`** → `{ ok, service, chat: 'nvidia'|'openai'|'local', memory, library, recipes, transfer, box, cut, cutModel, giphy }`
   where `transfer` is true when Hugging Face is configured, `box` when Box is,
   `library` when Pinecone is, `recipes` is the catalogue size and `cutModel`
   when the LLM cut fallback has a model available.
 
 In the UI, the editor is one room: a stage, a row of clip chips (each can be
 activated or removed), and one prompt box. **+** or dropping files on the stage
-adds up to 8 videos; pasting a lone video link adds it as a clip. The pink
-**Clip** button (or Enter with a cutting/editing instruction) sends the chips
-to `/cut`. Type `@` in the prompt to mention a clip (`@clip1`) or an effect
-(`@vhs`, `@punch-in`). A link inside a sentence — *"make @clip1 look like this
+adds up to 8 videos (duplicates are skipped, chips animate in, can be
+reordered or removed, and a drop overlay shows while dragging); pasting a lone
+video link adds it as a clip. Typing a time like `0:52` opens a suggestion
+popover of cut points derived from the clips' lengths (the typed time, `+5s`,
+`+10s`, to the end, skipped when past the clip); arrow keys choose, Enter/Tab
+inserts, and chosen cut points also appear as pink pins on the scrubber. The
+pink **Clip** button (or Enter with a cutting/editing instruction) sends the
+chips to `/cut`. Type `@` in the prompt to mention a clip (`@clip1`) or an
+effect (`@vhs`, `@punch-in`). A link inside a sentence — *"make @clip1 look like this
 https://… match the cuts"* — is sent as the `reference`; the agent then shows
 each step (fetching, watching the reference for cuts, recalling the library,
 planning, rendering scene by scene) in a live list with a moving cursor, and
-the finished cut plays with segment chips, the recipes used, a download and,
-when Box is connected, a **Saved to Box** badge; **Download MP4** then fetches
+the finished cut plays with segment chips, the recipes used, the Giphy picks
+(thumbnail + term, opening the GIF), a download and, when Box is connected, a
+**Saved to Box** badge; **Download MP4** then fetches
 the stored copy through `/box/:id?download=1`. Sentences without a cut intent still
 go to `/suggest`. **Render this look** sends the active clip + selected style
 to `/render`; **Restyle with AI** sends it to `/transfer`.
-The look cards are Eyecandy-style tiles: looping muted MP4 thumbnails
-transcoded from Eyecandy's public demo GIFs and vendored under `public/styles/`
-(so the page does not hotlink or depend on eyecannndy.com at runtime), with a
-link out to each technique on Eyecandy.
+The look and transition cards sit in a collapsible deck (the header toggles it,
+the open/closed state is remembered in `localStorage`). Look cards are
+Eyecandy-style tiles: looping muted MP4 thumbnails transcoded from Eyecandy's
+public demo GIFs and vendored under `public/styles/` (so the page does not
+hotlink or depend on eyecannndy.com at runtime), with a link out to each
+technique on Eyecandy. Scrollbars throughout the app use the thin rounded
+Clippity style.
 The palette is defined with Tailwind's `.dark` class variant; the app ships
 dark (a `.dark` class on `<html>`).
 
@@ -218,6 +249,7 @@ through the Sprites connector gateway. The service only needs the gateway bases:
 | `BOX_API_URL` / `BOX_WEB_URL` | `https://api.box.com` / `https://app.box.com` | Box API and web base URLs |
 | `BOX_FOLDER_NAME` / `BOX_FOLDER_ID` | `clippity` / `0` | destination folder for edits (found or created on first upload) |
 | `BOX_TIMEOUT_MS` | `30000` | Box upload timeout |
+| `GIPHY_API_KEY` | public beta key | Giphy API key for GIF/sticker overlays (`/gifs`, `/cut` overlay picks) |
 | `NVIDIA_API_KEY` | — | optional direct key for `/suggest` |
 | `NVIDIA_BASE_URL` | `https://integrate.api.nvidia.com/v1` | direct NVIDIA base (with `NVIDIA_API_KEY`) |
 | `NVIDIA_VLM_MODEL` | `nvidia/nemotron-3.5-lightning-30b-a3b` | chat model |

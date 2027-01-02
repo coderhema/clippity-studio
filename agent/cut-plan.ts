@@ -12,7 +12,35 @@
 
 import { STYLES } from './styles.js'
 
-export type CutTransition = 'dissolve' | 'whip' | 'flash' | 'fade'
+export type CutTransition =
+  | 'dissolve'
+  | 'whip'
+  | 'flash'
+  | 'fade'
+  | 'slideleft'
+  | 'slideright'
+  | 'slideup'
+  | 'slidedown'
+  | 'smoothleft'
+  | 'smoothright'
+  | 'circleopen'
+  | 'circleclose'
+  | 'radial'
+  | 'pixelize'
+  | 'zoomin'
+  | 'hblur'
+  | 'squeezeh'
+  | 'squeezev'
+  | 'diagtl'
+  | 'hlwind'
+  | 'coverleft'
+  | 'revealright'
+  | 'wipeleft'
+  | 'wiperight'
+  | 'wipeup'
+  | 'wipedown'
+  | 'fadeblack'
+  | 'fadewhite'
 export type Segment = {
   source: number
   start: number
@@ -23,6 +51,10 @@ export type Segment = {
   reverse?: boolean
   /** How the segment enters the edit. */
   transition?: CutTransition
+  /** GIF / sticker overlay composited over this scene: a short Giphy search term. */
+  overlay?: string
+  overlayKind?: 'gif' | 'sticker'
+  overlayPosition?: 'br' | 'bl' | 'tr' | 'tl' | 'center'
 }
 /** A clipping style from the Pinecone library, recalled for an instruction. */
 export type StyleRecipe = { slug: string; name: string; summary: string; edit?: string; recipe?: string; tags?: string[]; score?: number }
@@ -35,7 +67,36 @@ const MAX_SEGMENTS = 8
 const MAX_REFERENCE_SEGMENTS = 16
 const MIN_SEGMENT = 0.25
 const DEFAULT_WINDOW = 10
-const TRANSITIONS: CutTransition[] = ['dissolve', 'whip', 'flash', 'fade']
+const TRANSITIONS: CutTransition[] = [
+  'dissolve',
+  'whip',
+  'flash',
+  'fade',
+  'slideleft',
+  'slideright',
+  'slideup',
+  'slidedown',
+  'smoothleft',
+  'smoothright',
+  'circleopen',
+  'circleclose',
+  'radial',
+  'pixelize',
+  'zoomin',
+  'hblur',
+  'squeezeh',
+  'squeezev',
+  'diagtl',
+  'hlwind',
+  'coverleft',
+  'revealright',
+  'wipeleft',
+  'wiperight',
+  'wipeup',
+  'wipedown',
+  'fadeblack',
+  'fadewhite',
+]
 
 const TS = String.raw`\d{1,2}(?::\d{1,2}){1,2}(?:\.\d+)?|\d+(?:\.\d+)?\s*(?:s|sec|secs|seconds?)\b`
 
@@ -44,13 +105,24 @@ const ALIASES: Record<string, string[]> = {
   'aspect-ratio-switch': ['aspect ratio switch', 'aspect-ratio-switch', 'aspect ratio', 'aspect-ratio', 'cinema bars', 'cinematic bars', 'letterbox', 'letterboxed', 'widescreen', 'bars'],
   fisheye: ['fisheye lens', 'fisheye', 'fish eye', 'fish-eye', 'lens distortion'],
   kaleidoscope: ['kaleidoscope effect', 'kaleidoscope', 'kaleidoscopic', 'kaleido', 'mirrored', 'mirror effect', 'mirror'],
-  'slit-scan': ['slit scan effect', 'slit-scan', 'slit scan', 'slitscan', 'glitch effect', 'glitch'],
+  'slit-scan': ['slit scan effect', 'slit-scan', 'slit scan', 'slitscan', 'slit effect'],
   wigglegram: ['wigglegram', 'wiggle gram', 'wiggle', 'wobble', '3d wobble', '3d photo'],
   morphing: ['morphing effect', 'morphing', 'morph', 'dreamy blur'],
   trip: ['trip effect', 'trip look', 'trippy', 'trip', 'acid', 'hue drift', 'color drift', 'colour drift', 'echo trails'],
   void: ['black and white', 'black & white', 'grayscale', 'greyscale', 'monochrome', 'noir', 'b&w', 'void'],
   'punch-in': ['punch in', 'punch-in', 'punchin', 'snap zoom', 'quick zoom', 'zoom in', 'zoom-in', 'push in'],
   shake: ['camera shake', 'shake effect', 'shake', 'shaky cam', 'handheld', 'handheld shake', 'jitter'],
+  glitch: ['glitch effect', 'glitchy', 'glitch', 'rgb split', 'rgb shift', 'datamosh', 'digital noise', 'screen tearing', 'corrupted signal'],
+  film: ['vintage film', 'film grain', 'film look', 'sepia tone', 'sepia', 'super 8', 'super8', '8mm', '8 mm', 'old movie', 'silent film', 'home movie', 'film'],
+  golden: ['golden hour', 'warm tones', 'warm tone', 'warm grade', 'sunset look', 'sun-kissed', 'sun kissed', 'sunset glow', 'golden'],
+  dream: ['dream glow', 'dreamy glow', 'dreamy', 'dream', 'soft glow', 'hazy', 'ethereal', 'romantic haze'],
+  'night-vision': ['night vision', 'night-vision', 'nightvision', 'green night', 'spy cam', 'security camera', 'military green', 'nvg'],
+  thermal: ['thermal camera', 'thermal vision', 'heat camera', 'heat vision', 'infrared camera', 'infrared', 'predator vision', 'false color', 'thermal'],
+  pixelate: ['pixelate effect', 'pixelate', 'pixelated', 'pixelation', 'pixel art', '8-bit', '8bit', '8 bit', 'mosaic', 'low res', 'low-res', 'blocky', 'retro game', 'arcade game'],
+  sketch: ['pencil sketch', 'pencil drawing', 'pencil', 'sketch', 'line art', 'lineart', 'hand drawn', 'hand-drawn', 'comic book', 'cartoon', 'comic', 'illustration', 'doodle', 'drawing'],
+  neon: ['neon edges', 'neon outline', 'neon lines', 'neon glow', 'glowing edges', 'cyberpunk', 'neon'],
+  spin: ['spin effect', 'spinning', 'spin', 'rotating frame', 'rotate', 'rotation', 'barrel roll', 'dizzy', 'twirl'],
+  zoom: ['slow zoom', 'ken burns', 'kenburns', 'slow push in', 'creeping zoom', 'documentary zoom', 'dolly in', 'slow pull in'],
 }
 
 const LOOKUP = new Map<string, string>()
@@ -90,7 +162,12 @@ function findEffects(text: string): EffectHit[] {
       const start = m.index
       const end = start + m[0].length
       const before = text.slice(Math.max(0, start - 18), start).toLowerCase()
-      if (!/\b(?:no|not|without|skip|remove|drop|avoid|except|instead of|other than)\s+(?:any\s+|the\s+|a\s+)?$/.test(before)) {
+      const after = text.slice(end, end + 24).toLowerCase()
+      const bare = m[0].toLowerCase() === slug
+      const asTransition =
+        (slug === 'zoom' && bare && /^\s*(?:transition|cut|into\s+(?:the\s+)?next|to\s+(?:the\s+)?next)/.test(after)) ||
+        (slug === 'pixelate' && bare && /^\s*(?:transition|wipe|cut)\b/.test(after))
+      if (!asTransition && !/\b(?:no|not|without|skip|remove|drop|avoid|except|instead of|other than)\s+(?:any\s+|the\s+|a\s+)?$/.test(before)) {
         hits.push({ slug, start, end })
       }
       if (m[0].length === 0) re.lastIndex += 1
@@ -266,15 +343,43 @@ function clampSpeed(speed: unknown): number | undefined {
   return Math.abs(clamped - 1) < 0.01 ? undefined : round3(clamped)
 }
 
+const TRANSITION_HINTS: [RegExp, CutTransition][] = [
+  [/whip|swish|swoosh/, 'whip'],
+  [/circle\s*(?:open|in)|iris\s*in|iris\s*open/, 'circleopen'],
+  [/circle\s*(?:close|out)|iris\s*out|iris\s*close/, 'circleclose'],
+  [/radial|clock\s*wipe|clockwipe/, 'radial'],
+  [/window\s*blinds|venetian|blinds|hlwind/, 'hlwind'],
+  [/diag|diagonal/, 'diagtl'],
+  [/squeeze\s*h|horizontal\s+squeeze|squeezeh/, 'squeezeh'],
+  [/squeeze\s*v|vertical\s+squeeze|squeezev|squeeze/, 'squeezev'],
+  [/slide\s*-?\s*left|slideleft|push\s+left/, 'slideleft'],
+  [/slide\s*-?\s*right|slideright|push\s+right/, 'slideright'],
+  [/slide\s*-?\s*up|slideup|push\s+up/, 'slideup'],
+  [/slide\s*-?\s*down|slidedown|push\s+down/, 'slidedown'],
+  [/smooth\s*(?:wipe\s*)?left|smoothleft/, 'smoothleft'],
+  [/smooth\s*(?:wipe\s*)?right|smoothright/, 'smoothright'],
+  [/cover\s*-?\s*left|coverleft/, 'coverleft'],
+  [/reveal\s*-?\s*right|revealright/, 'revealright'],
+  [/wipe\s*-?\s*left|wipeleft|swipe\s+left/, 'wipeleft'],
+  [/wipe\s*-?\s*right|wiperight|swipe\s+right/, 'wiperight'],
+  [/wipe\s*-?\s*up|wipeup|swipe\s+up/, 'wipeup'],
+  [/wipe\s*-?\s*down|wipedown|swipe\s+down/, 'wipedown'],
+  [/pixel(?:ize|ate)|mosaic/, 'pixelize'],
+  [/hblur|blur/, 'hblur'],
+  [/zoomin|zoom\s*-?\s*in|zoom\s+transition|zoom\s+cut/, 'zoomin'],
+  [/fade.?white|white.?fade|fade\s+(?:to|through|into)\s+white/, 'fadewhite'],
+  [/fade.?black|fade\s+through\s+black/, 'fadeblack'],
+  [/flash|strobe|light\s+leak/, 'flash'],
+  [/dissolve|crossfade|cross-fade|soft\s+blend|soft|blend/, 'dissolve'],
+  [/fade|dip|black/, 'fade'],
+]
+
 function normalizeTransition(raw: unknown): CutTransition | undefined {
   if (typeof raw !== 'string') return undefined
   const key = raw.trim().toLowerCase()
   if (!key) return undefined
   if (TRANSITIONS.includes(key as CutTransition)) return key as CutTransition
-  if (/whip|swish|swoosh/.test(key)) return 'whip'
-  if (/dissolve|crossfade|cross-fade|soft/.test(key)) return 'dissolve'
-  if (/flash|strobe/.test(key)) return 'flash'
-  if (/fade|dip|black/.test(key)) return 'fade'
+  for (const [re, slug] of TRANSITION_HINTS) if (re.test(key)) return slug
   return undefined
 }
 
@@ -289,6 +394,9 @@ function tidy(segments: Segment[], sources: SourceInfo[], max = MAX_SEGMENTS): S
     const effect = seg.effect ? normalizeEffect(seg.effect) : undefined
     const speed = clampSpeed(seg.speed)
     const transition = normalizeTransition(seg.transition)
+    const overlay = seg.overlay ? normalizeOverlayTerm(seg.overlay) : undefined
+    const overlayKind: 'gif' | 'sticker' = seg.overlayKind === 'sticker' ? 'sticker' : 'gif'
+    const overlayPosition = normalizeOverlayPosition(seg.overlayPosition)
     out.push({
       source: seg.source,
       start: round3(start),
@@ -297,10 +405,82 @@ function tidy(segments: Segment[], sources: SourceInfo[], max = MAX_SEGMENTS): S
       ...(speed ? { speed } : {}),
       ...(seg.reverse ? { reverse: true } : {}),
       ...(transition ? { transition } : {}),
+      ...(overlay ? { overlay, overlayKind, overlayPosition } : {}),
     })
     if (out.length >= max) break
   }
   return out
+}
+
+type OverlayPosition = 'br' | 'bl' | 'tr' | 'tl' | 'center'
+type OverlayHit = { term: string; kind: 'gif' | 'sticker'; position: OverlayPosition; start: number; end: number }
+
+/** Trim a raw overlay phrase down to a short Giphy search term. */
+function normalizeOverlayTerm(raw: string): string | undefined {
+  let t = raw.trim().replace(/^["'`]+|["'`.!?]+$/g, '').replace(/\s+/g, ' ')
+  t = t.replace(/^\s*(?:a|an|the|some)\s+/i, '')
+  t = t.replace(/(?:\s+(?:please|too|as well|somewhere|now|on|in|at|of|to|with|over|the|a|an|and))+$/i, '')
+  t = t.trim().toLowerCase()
+  if (!t || t.length < 2 || t.length > 60) return undefined
+  if (/^(?:it|this|that|them|these|those|something|anything|stuff|things?|one|here|there|\d.*)$/.test(t)) return undefined
+  return t
+}
+
+function normalizeOverlayPosition(raw: unknown): OverlayPosition {
+  return raw === 'tl' || raw === 'tr' || raw === 'bl' || raw === 'center' ? raw : 'br'
+}
+
+function overlayPositionOf(clause: string): OverlayPosition {
+  const c = clause.toLowerCase()
+  if (/\b(?:top|upper)[\s-]*(?:to\s+)?left\b/.test(c)) return 'tl'
+  if (/\b(?:top|upper)[\s-]*(?:to\s+)?right\b/.test(c)) return 'tr'
+  if (/\b(?:bottom|lower)[\s-]*(?:to\s+)?left\b/.test(c)) return 'bl'
+  if (/\b(?:in\s+the\s+)?(?:cent(?:er|re)|middle)(?:\s+of\s+(?:the\s+)?(?:screen|frame|video|clip))?\b/.test(c)) return 'center'
+  return 'br'
+}
+
+/**
+ * Find GIF / sticker overlay requests ("add a gif of fire in the top right",
+ * "sticker of a cat", "giphy party parrot"). The term is a short phrase that
+ * Giphy is searched with; position and sticker-ness come from the wording.
+ */
+function findOverlays(text: string): OverlayHit[] {
+  const hits: OverlayHit[] = []
+  const re = /\b(?:giphy(?:\s+(?:gif|sticker))?|reaction\s+(?:gif|sticker)|gifs?|stickers?|memes?|emojis?)\b(?:\s+(?:of|showing|with|for|saying|says|that\s+says|from|about))?\s*([^,;.\n]+)/gi
+  let m: RegExpExecArray | null
+  while ((m = re.exec(text))) {
+    const start = m.index
+    const keyword = m[0].slice(0, m[0].length - m[1].length)
+    const end = start + m[0].length
+    const before = text.slice(Math.max(0, start - 24), start).toLowerCase()
+    if (/\b(?:no|not|without|skip|remove|dropping|avoid|except|instead of|other than)\s+(?:any\s+|the\s+|a\s+|an\s+)?$/.test(before)) continue
+    let raw = m[1]
+    // stop the term before a second overlay request in the same clause
+    raw = raw.replace(/\s+and\s+(?:also\s+|then\s+)?(?:add\s+|put\s+|show\s+|another\s+|a\s+|an\s+|the\s+)*(?:giphy\b|gifs?\b|stickers?\b|memes?\b|emojis?\b).*$/i, '')
+    // stop the term before the scene it is meant for
+    // an effect or look named after the GIF ("a gif of confetti and vhs") is not part of the search term
+    const effects = findEffects(text)
+    for (const e of effects) {
+      if (e.start <= start) continue
+      const cut = e.start - (start + m[0].length - m[1].length)
+      if (cut <= 0 || cut > raw.length) continue
+      if (/\b(?:and|with|plus|then|also|in)\s+(?:a\s+|an\s+|the\s+|some\s+)?$/i.test(raw.slice(0, cut))) raw = raw.slice(0, cut)
+    }
+    raw = raw.replace(/\s+(?:to|onto|on|over|for|across)\s+(?:clip\s*\d|the\s+(?:whole\s+|entire\s+)?(?:clip|video|scene|shot|montage|edit|b-?roll|intro|outro|opening|ending|first|last|thing)|it\b|everything|all\s+(?:clips|videos|scenes)|both\b|every\s*(?:clip|scene|shot)?).*$/i, '')
+    raw = raw.replace(/\s+(?:at|from|starting\s+(?:at|from))\s+\d+:\d+.*$/i, '')
+    // position phrases are not part of the search term
+    raw = raw.replace(/\s+(?:in|at|on|to)\s+(?:the\s+)?(?:top|bottom|upper|lower)[\s-]*(?:left|right)?(?:\s+(?:hand\s+)?corner)?\b.*$/i, '')
+    raw = raw.replace(/\s+(?:in|at|on|to)\s+(?:the\s+)?(?:left|right)(?:\s+(?:hand\s+)?(?:side|corner))?\b.*$/i, '')
+    raw = raw.replace(/\s+(?:in|at|on|to)\s+(?:the\s+)?(?:cent(?:er|re)|middle)(?:\s+of\s+(?:the\s+)?(?:screen|frame|video|clip))?\b.*$/i, '')
+    raw = raw.replace(/\s+(?:in\s+)?(?:top|bottom)[\s-]*(?:left|right)\b.*$/i, '')
+    raw = raw.replace(/\s+(?:for|during|throughout|until)\s+(?:the\s+)?(?:\d+(?:\.\d+)?\s*(?:s|sec|secs|seconds?|m|mins?|minutes?)|whole|entire|full)\b.*$/i, '')
+    raw = raw.replace(/\s+(?:full[\s-]*screen|covering\s+the\s+(?:whole\s+)?(?:screen|frame)|appearing|showing\s+up|popping\s+up)\b.*$/i, '')
+    const term = normalizeOverlayTerm(raw)
+    if (!term) continue
+    const isSticker = /sticker|cut-?out|transparent|no\s+background/i.test(keyword) || /\bstickers?\b|\bcut-?out\b|\btransparent\b/i.test(text)
+    hits.push({ term, kind: isSticker ? 'sticker' : 'gif', position: overlayPositionOf(text), start, end })
+  }
+  return hits.sort((a, b) => a.start - b.start)
 }
 
 const SLOW_RE = /\b(?:slow(?:ed)?(?:\s|-)?mo(?:tion)?|slo-?mo|slow(?:ed)?\s+down|slow\s+it\s+down|slow\s+speed|half\s+speed|slow)\b/i
@@ -323,7 +503,8 @@ function speedFactor(clause: string): number | undefined {
 /** Playback speed / reversal mentioned in a clause ("slow mo 0.5x", "2x speed", "reversed"). */
 function findMotion(clause: string): { speed?: number; reverse?: boolean } {
   const out: { speed?: number; reverse?: boolean } = {}
-  const slow = SLOW_RE.test(clause)
+  // "slow zoom", "slow push in", "slow dolly" name a look, not a playback speed.
+  const slow = SLOW_RE.test(clause) && !/\bslow\s+(?:zoom|push|dolly|pull)\b/i.test(clause)
   const fast = !slow && FAST_RE.test(clause)
   const f = speedFactor(clause)
   if (slow || fast) {
@@ -341,12 +522,45 @@ function findMotion(clause: string): { speed?: number; reverse?: boolean } {
   return out
 }
 
-/** Transition wanted before/into the segments of a clause ("dissolve", "whip pan", "white flash", "dip to black"). */
+/**
+ * Transition wanted before/into the segments of a clause ("dissolve", "whip pan",
+ * "white flash", "dip to black", "slide left", "circle open", "zoom into the next").
+ * The patterns are deliberately tied to transition wording so a look such as
+ * "slow zoom" or "sketch" is never mistaken for one.
+ */
 function findTransition(clause: string): CutTransition | undefined {
-  if (/\b(?:whip(?:\s|-)?pan|whip\s+(?:transition|cut|in|into)|swish|swoosh|whip)\b/i.test(clause)) return 'whip'
-  if (/\b(?:dissolv\w*|cross(?:\s|-)?fade|crossfade|soft\s+blend|blend\s+into|fade\s+into|fade\s+between|fade\s+in\s+from)\b/i.test(clause)) return 'dissolve'
-  if (/\b(?:white\s+flash|flash\s+transition|flash\s+cut|strobe|light\s+leak|flash)\b/i.test(clause)) return 'flash'
-  if (/\b(?:dip\s+to\s+black|fade\s+to\s+black|fade\s+out|fade\s+in|from\s+black|to\s+black|black\s+fade|fade)\b/i.test(clause)) return 'fade'
+  const c = clause.toLowerCase()
+  if (/\b(?:whip(?:\s|-)?pan|whip\s+(?:transition|cut|in|into)|swish|swoosh|whip)\b/.test(c)) return 'whip'
+  if (/\b(?:circle\s*open|iris\s*(?:open|in)|circle\s*in)\b/.test(c)) return 'circleopen'
+  if (/\b(?:circle\s*close|circle\s*out|iris\s*(?:close|out))\b/.test(c)) return 'circleclose'
+  if (/\b(?:radial\s*(?:wipe|transition|sweep)?|clock\s*wipe)\b/.test(c) && /\b(?:wipe|transition|sweep|clock)\b/.test(c)) return 'radial'
+  if (/\b(?:window\s+blinds|venetian\s+blinds|blinds?\s+(?:transition|wipe))\b/.test(c)) return 'hlwind'
+  if (/\bdiagonal(?:\s+(?:wipe|transition))?\b/.test(c)) return 'diagtl'
+  if (/\bsqueeze\s+(?:the\s+)?(?:frame\s+|picture\s+)?horizontally\b|\bsqueezeh\b/.test(c)) return 'squeezeh'
+  if (/\bsqueeze\s+(?:the\s+)?(?:frame\s+|picture\s+)?vertically\b|\bsqueezev\b/.test(c)) return 'squeezev'
+  if (/\bslide\s+(?:transition\s+)?(?:to\s+the\s+|from\s+the\s+)?left\b|\bslideleft\b/.test(c)) return 'slideleft'
+  if (/\bslide\s+(?:transition\s+)?(?:to\s+the\s+|from\s+the\s+)?right\b|\bslideright\b/.test(c)) return 'slideright'
+  if (/\bslide\s+(?:transition\s+)?(?:up|upward|to\s+the\s+top)\b|\bslideup\b/.test(c)) return 'slideup'
+  if (/\bslide\s+(?:transition\s+)?(?:down|downward|to\s+the\s+bottom)\b|\bslidedown\b/.test(c)) return 'slidedown'
+  if (/\bpush(?:es|ing)?\s+(?:the\s+)?(?:transition\s+|video\s+|clip\s+|frame\s+)?(?:to\s+the\s+)?left\b/.test(c)) return 'slideleft'
+  if (/\bpush(?:es|ing)?\s+(?:the\s+)?(?:transition\s+|video\s+|clip\s+|frame\s+)?(?:to\s+the\s+)?right\b/.test(c)) return 'slideright'
+  if (/\bsmooth\s+wipe\s+left\b|\bsmoothleft\b/.test(c)) return 'smoothleft'
+  if (/\bsmooth\s+wipe\s+right\b|\bsmoothright\b/.test(c)) return 'smoothright'
+  if (/\bcover\s+left\b/.test(c)) return 'coverleft'
+  if (/\breveal\s+right\b/.test(c)) return 'revealright'
+  if (/\bwipe\s+(?:transition\s+)?(?:to\s+the\s+|from\s+the\s+)?left\b|\bwipeleft\b|\bswipe\s+left\b/.test(c)) return 'wipeleft'
+  if (/\bwipe\s+(?:transition\s+)?(?:to\s+the\s+|from\s+the\s+)?right\b|\bwiperight\b|\bswipe\s+right\b/.test(c)) return 'wiperight'
+  if (/\bwipe\s+(?:transition\s+)?(?:up|upward|to\s+the\s+top)\b|\bwipeup\b|\bswipe\s+up\b/.test(c)) return 'wipeup'
+  if (/\bwipe\s+(?:transition\s+)?(?:down|downward|to\s+the\s+bottom)\b|\bwipedown\b|\bswipe\s+down\b/.test(c)) return 'wipedown'
+  if (/\b(?:wipe\s+transition|wipe\s+cut|wipe\s+into)\b/.test(c)) return 'wipeleft'
+  if (/\b(?:pixel(?:ize|ate)[ds]?\s+(?:transition|wipe|cut)|pixel\s+wipe|mosaic\s+(?:transition|wipe))\b/.test(c)) return 'pixelize'
+  if (/\bblur\s+(?:transition|cut|wipe)\b|\bhblur\b/.test(c)) return 'hblur'
+  if (/\b(?:zoom\s+(?:transition|cut|into\s+(?:the\s+)?next(?:\s+(?:clip|scene|shot))?|to\s+(?:the\s+)?next)|zoomin)\b/.test(c)) return 'zoomin'
+  if (/\b(?:fade\s*(?:to|through|into)\s*white|white\s*fade|fadewhite)\b/.test(c)) return 'fadewhite'
+  if (/\b(?:fade\s+through\s+black|fadeblack)\b/.test(c)) return 'fadeblack'
+  if (/\b(?:white\s+flash|flash\s+transition|flash\s+cut|strobe|light\s+leak|flash)\b/.test(c)) return 'flash'
+  if (/\b(?:dissolv\w*|cross(?:\s|-)?fade|crossfade|soft\s+blend|blend\s+into|fade\s+into|fade\s+between|fade\s+in\s+from)\b/.test(c)) return 'dissolve'
+  if (/\b(?:dip\s+to\s+black|fade\s+to\s+black|fade\s+out|fade\s+in|from\s+black|to\s+black|black\s+fade|fade)\b/.test(c)) return 'fade'
   return undefined
 }
 
@@ -381,11 +595,17 @@ function splitClauses(raw: string): string[] {
     .filter(Boolean)
 }
 
+type OverlaySpec = { overlay?: string; overlayKind?: 'gif' | 'sticker'; overlayPosition?: OverlayPosition }
 type Motion = { speed?: number; reverse?: boolean; transition?: CutTransition }
 type Op =
-  | ({ type: 'keep'; source: number; start: number; end: number; effect?: string } & Motion)
-  | { type: 'drop'; source: number; ranges: { start: number; end: number }[]; effect?: string }
-  | ({ type: 'effect'; targets: number[] | 'all'; effect?: string; explicit: boolean } & Motion)
+  | ({ type: 'keep'; source: number; start: number; end: number; effect?: string } & Motion & OverlaySpec)
+  | ({ type: 'drop'; source: number; ranges: { start: number; end: number }[]; effect?: string } & OverlaySpec)
+  | ({ type: 'effect'; targets: number[] | 'all'; effect?: string; explicit: boolean } & Motion & OverlaySpec)
+
+/** Shape a resolved overlay hit into segment fields (empty when there is none). */
+function overlayFields(hit: { term: string; kind: 'gif' | 'sticker'; position: OverlayPosition } | undefined): OverlaySpec {
+  return hit ? { overlay: hit.term, overlayKind: hit.kind, overlayPosition: hit.position } : {}
+}
 
 const JOIN = /\b(?:join|combine|merge|concatenate|concat|stitch|together|both\s+(?:clips|videos)|all\s+(?:clips|videos))\b/i
 
@@ -408,7 +628,7 @@ export function parseMultiCut(text: string, sources: SourceInfo[]): Segment[] | 
   // video was analysed the planner matches its rhythm; the parser must not
   // mistake the bare clip mention for a "use the whole of clip 1" instruction.
   const mentionsReference = /https?:\/\/\S+|look\s+like\s+(?:this|that|the\s+(?:reference|example|video))|match(?:es|ing)?\s+(?:the\s+)?(?:cuts|edit|pacing|rhythm)|same\s+(?:cuts|edit|pacing|rhythm)/i.test(raw)
-  const wholeClipOnly = mentionsReference && !extractRanges(raw).length && !findEffects(raw).length && !findMotion(raw).speed && !findMotion(raw).reverse && !findTransition(raw)
+  const wholeClipOnly = mentionsReference && !extractRanges(raw).length && !findEffects(raw).length && !findOverlays(raw).length && !findMotion(raw).speed && !findMotion(raw).reverse && !findTransition(raw)
   const montage = /\b(?:montage|highlight\s+reel|supercut|trailer|recap|compilation|sizzle\s+reel)\b/i.test(raw)
   if (montage && !clauses.some((c) => extractRanges(c).length > 0)) {
     const targets = clauses.flatMap((c) => findTargets(c, sources.length).filter((h) => h.source >= 0).map((h) => h.source))
@@ -416,6 +636,7 @@ export function parseMultiCut(text: string, sources: SourceInfo[]): Segment[] | 
     if (pool.length > 0) {
       const effects = clauses.flatMap((c) => findEffects(c))
       const motion: Motion = { ...clauses.map((c) => findMotion(c)).reduce((a, b) => ({ ...a, ...b }), {}), transition: clauses.map((c) => findTransition(c)).find(Boolean) }
+      const overlay = findOverlays(raw)[0]
       const fast = /\b(?:fast|quick|frantic|energetic|beat|trailer|highlight|sizzle)\b/i.test(raw)
       const chunk = fast ? 0.9 : 1.4
       const out: Segment[] = []
@@ -438,6 +659,7 @@ export function parseMultiCut(text: string, sources: SourceInfo[]): Segment[] | 
             speed: motion.speed ?? (fast ? 1.5 : undefined),
             ...(motion.reverse ? { reverse: true } : {}),
             ...(motion.transition && out.length > 0 ? { transition: motion.transition } : {}),
+            ...overlayFields(overlay),
           })
           added = true
         }
@@ -451,6 +673,9 @@ export function parseMultiCut(text: string, sources: SourceInfo[]): Segment[] | 
   for (const clause of clauses) {
     const hits = findTargets(clause, sources.length)
     const effects = findEffects(clause)
+    const overlays = findOverlays(clause)
+    const overlayAt = (pos: number, last: number) =>
+      overlays.length === 0 ? undefined : overlays.length === 1 ? overlays[0] : nearest(overlays, pos, last) ?? overlays[0]
     const ranges = extractRanges(clause)
     // "remove 0:05-0:10, 0:20-0:30": a bare follow-up range inherits the drop.
     if (carryDrop && ranges.length > 0 && !ranges.some((r) => r.drop)) {
@@ -470,7 +695,7 @@ export function parseMultiCut(text: string, sources: SourceInfo[]): Segment[] | 
     const motion: Motion = { ...findMotion(clause), transition: findTransition(clause) }
 
     if (ranges.length > 0) {
-      const drops = new Map<string, { source: number; effect?: string; ranges: { start: number; end: number }[] }>()
+      const drops = new Map<string, { source: number; effect?: string; ranges: { start: number; end: number }[]; overlay?: OverlayHit }>()
       for (const r of ranges) {
         const source = Math.max(0, Math.min(sources.length - 1, targetFor(r.pos, r.last)))
         const dur = sources[source].duration > 0 ? sources[source].duration : Number.POSITIVE_INFINITY
@@ -494,22 +719,25 @@ export function parseMultiCut(text: string, sources: SourceInfo[]): Segment[] | 
         }
         if (!(end - start >= MIN_SEGMENT)) continue
         const effect = effects.length === 0 ? undefined : effects.length === 1 ? effects[0].slug : nearest(effects, r.pos, r.last)?.slug
+        const ov = overlayAt(r.pos, r.last)
         if (r.drop) {
           const key = `${source}|${effect ?? ''}`
           const group = drops.get(key) ?? { source, effect, ranges: [] }
           group.ranges.push({ start, end })
+          if (ov && !group.overlay) group.overlay = ov
           drops.set(key, group)
         } else {
-          ops.push({ type: 'keep', source, start, end, effect, ...motion })
+          ops.push({ type: 'keep', source, start, end, effect, ...motion, ...overlayFields(ov) })
         }
       }
-      for (const group of drops.values()) ops.push({ type: 'drop', source: group.source, ranges: group.ranges, effect: group.effect })
-    } else if (hits.length > 0 || effects.length > 0 || motion.speed !== undefined || motion.reverse || motion.transition) {
+      for (const group of drops.values()) ops.push({ type: 'drop', source: group.source, ranges: group.ranges, effect: group.effect, ...overlayFields(group.overlay) })
+    } else if (hits.length > 0 || effects.length > 0 || overlays.length > 0 || motion.speed !== undefined || motion.reverse || motion.transition) {
       const hasMotion = motion.speed !== undefined || motion.reverse || motion.transition !== undefined
+      const hasOverlay = overlays.length > 0
       if (allTarget) {
-        ops.push({ type: 'effect', targets: 'all', effect: effects.at(-1)?.slug, explicit: true, ...motion })
+        ops.push({ type: 'effect', targets: 'all', effect: effects.at(-1)?.slug, explicit: true, ...motion, ...overlayFields(overlays.at(-1)) })
       } else if (concrete.length === 0) {
-        if (effects.length > 0 || hasMotion) {
+        if (effects.length > 0 || hasMotion || hasOverlay) {
           const fallbackAll = !hadExplicit && ops.length === 0
           ops.push({
             type: 'effect',
@@ -517,6 +745,7 @@ export function parseMultiCut(text: string, sources: SourceInfo[]): Segment[] | 
             effect: effects.at(-1)?.slug,
             explicit: false,
             ...motion,
+            ...overlayFields(overlays.at(-1)),
           })
         }
       } else if (effects.length <= 1) {
@@ -524,7 +753,9 @@ export function parseMultiCut(text: string, sources: SourceInfo[]): Segment[] | 
         for (const t of concrete) {
           if (seen.has(t.source)) continue
           seen.add(t.source)
-          ops.push({ type: 'effect', targets: [t.source], effect: effects[0]?.slug, explicit: true, ...motion })
+          // "clip 1 with vhs and a gif of fire, clip 2..." — the overlay goes with the clip it follows or precedes.
+          const ov = hasOverlay ? overlayAt(t.end, t.end) : undefined
+          ops.push({ type: 'effect', targets: [t.source], effect: effects[0]?.slug, explicit: true, ...motion, ...overlayFields(ov) })
         }
       } else {
         const assigned = new Map<number, string>()
@@ -539,7 +770,8 @@ export function parseMultiCut(text: string, sources: SourceInfo[]): Segment[] | 
         for (const t of concrete) {
           if (seen.has(t.source)) continue
           seen.add(t.source)
-          ops.push({ type: 'effect', targets: [t.source], effect: assigned.get(t.source), explicit: true, ...motion })
+          const ov = hasOverlay ? overlayAt(t.end, t.end) : undefined
+          ops.push({ type: 'effect', targets: [t.source], effect: assigned.get(t.source), explicit: true, ...motion, ...overlayFields(ov) })
         }
       }
     }
@@ -550,26 +782,32 @@ export function parseMultiCut(text: string, sources: SourceInfo[]): Segment[] | 
     }
   }
 
-  if (ops.length === 0 || (wholeClipOnly && ops.every((op) => op.type === 'effect' && op.effect === undefined && op.speed === undefined && !op.reverse && op.transition === undefined))) {
+  if (ops.length === 0 || (wholeClipOnly && ops.every((op) => op.type === 'effect' && op.effect === undefined && op.speed === undefined && !op.reverse && op.transition === undefined && op.overlay === undefined))) {
     if (sources.length > 1 && JOIN.test(raw)) return keepAll(sources)
     return null
   }
 
   const out: Segment[] = []
-  const pending = new Map<number, { effect?: string; explicit: boolean } & Motion>()
+  const pending = new Map<number, { effect?: string; explicit: boolean } & Motion & OverlaySpec>()
   const fullOrder: number[] = []
-  const motionOf = (m: Motion): Motion => ({
+  const motionOf = (m: Motion & OverlaySpec): Motion & OverlaySpec => ({
     ...(m.speed !== undefined ? { speed: m.speed } : {}),
     ...(m.reverse ? { reverse: true } : {}),
     ...(m.transition ? { transition: m.transition } : {}),
+    ...(m.overlay ? { overlay: m.overlay, overlayKind: m.overlayKind ?? 'gif', overlayPosition: m.overlayPosition ?? 'br' } : {}),
   })
-  const setPending = (source: number, effect: string | undefined, explicit: boolean, motion: Motion) => {
+  const setPending = (source: number, effect: string | undefined, explicit: boolean, motion: Motion & OverlaySpec) => {
     const cur = pending.get(source)
     if (cur) {
       if (effect !== undefined) cur.effect = effect
       if (motion.speed !== undefined) cur.speed = motion.speed
       if (motion.reverse) cur.reverse = true
       if (motion.transition) cur.transition = motion.transition
+      if (motion.overlay !== undefined) {
+        cur.overlay = motion.overlay
+        cur.overlayKind = motion.overlayKind ?? 'gif'
+        cur.overlayPosition = motion.overlayPosition ?? 'br'
+      }
       cur.explicit = cur.explicit || explicit
     } else {
       pending.set(source, { effect, explicit, ...motionOf(motion) })
@@ -591,6 +829,13 @@ export function parseMultiCut(text: string, sources: SourceInfo[]): Segment[] | 
         speed: op.speed ?? pendingMotion?.speed,
         reverse: op.reverse || pendingMotion?.reverse,
         transition: op.transition ?? pendingMotion?.transition,
+        ...(op.overlay ?? pendingMotion?.overlay
+          ? {
+              overlay: op.overlay ?? pendingMotion?.overlay,
+              overlayKind: op.overlayKind ?? pendingMotion?.overlayKind ?? 'gif',
+              overlayPosition: op.overlayPosition ?? pendingMotion?.overlayPosition ?? 'br',
+            }
+          : {}),
       })
     } else if (op.type === 'drop') {
       const dur = sources[op.source].duration
@@ -598,13 +843,25 @@ export function parseMultiCut(text: string, sources: SourceInfo[]): Segment[] | 
       const drops = op.ranges
         .map((r) => ({ start: Math.max(0, Math.min(r.start, dur)), end: Math.max(0, Math.min(r.end, dur)) }))
         .filter((r) => r.end - r.start >= MIN_SEGMENT)
-      const effect = op.effect ?? pending.get(op.source)?.effect
-      for (const r of invert(drops, dur)) out.push({ source: op.source, start: r.start, end: r.end, effect })
+      const carry = pending.get(op.source)
+      const effect = op.effect ?? carry?.effect
+      const overlay = op.overlay ?? carry?.overlay
+      const overlayKind = op.overlayKind ?? carry?.overlayKind ?? 'gif'
+      const overlayPosition = op.overlayPosition ?? carry?.overlayPosition ?? 'br'
+      for (const r of invert(drops, dur)) out.push({ source: op.source, start: r.start, end: r.end, effect, ...(overlay ? { overlay, overlayKind, overlayPosition } : {}) })
     } else {
       const targets = op.targets === 'all' ? sources.map((_, i) => i) : op.targets
       for (const t of targets) setPending(t, op.effect, op.explicit, op)
       const touches = (s: Segment) => op.targets === 'all' || op.targets.includes(s.source)
       if (op.effect !== undefined) for (const s of out) if (touches(s)) s.effect = op.effect
+      if (op.overlay !== undefined) {
+        for (const s of out) {
+          if (!touches(s)) continue
+          s.overlay = op.overlay
+          s.overlayKind = op.overlayKind ?? 'gif'
+          s.overlayPosition = op.overlayPosition ?? 'br'
+        }
+      }
       if (op.speed !== undefined) for (const s of out) if (touches(s)) s.speed = op.speed
       if (op.reverse) for (const s of out) if (touches(s)) s.reverse = true
       if (op.transition !== undefined) {
@@ -628,7 +885,16 @@ export function parseMultiCut(text: string, sources: SourceInfo[]): Segment[] | 
     if (!entry.explicit && hadRanges) continue
     const dur = sources[source].duration
     if (dur >= MIN_SEGMENT) {
-      out.push({ source, start: 0, end: dur, effect: entry.effect, speed: entry.speed, reverse: entry.reverse, transition: entry.transition })
+      out.push({
+        source,
+        start: 0,
+        end: dur,
+        effect: entry.effect,
+        speed: entry.speed,
+        reverse: entry.reverse,
+        transition: entry.transition,
+        ...(entry.overlay ? { overlay: entry.overlay, overlayKind: entry.overlayKind ?? 'gif', overlayPosition: entry.overlayPosition ?? 'br' } : {}),
+      })
     }
   }
 
@@ -701,10 +967,13 @@ const EDITING_HELP = [
   '- pacing / rhythm / "cut on the beat" / "fast-paced" / "slow burn": change average segment length (fast: 0.8-1.8s, medium: 2-4s, slow: 5-10s).',
   '- slow motion / slow-mo / "slow it down" / "0.5x": set "speed" below 1 (0.25-0.75). Speed up / fast-forward / time-lapse / "2x": set "speed" above 1 (1.5-4).',
   '- reverse / backwards / rewind: set "reverse": true.',
-  '- transitions (set on the segment that ENTERS with it): "dissolve"/"crossfade" -> "dissolve"; "whip pan"/"swish" -> "whip"; "dip to black"/"fade" -> "fade"; "white flash"/"flash cut" -> "flash". Omit or null for a hard cut.',
+  '- transitions (set on the segment that ENTERS with it): "dissolve"/"crossfade"/"blend" -> "dissolve"; "whip pan"/"swish" -> "whip"; "dip to black"/"fade out"/"fade in" -> "fade"; "white flash"/"flash cut" -> "flash"; "slide left/right/up/down" or "push the transition left" -> "slideleft"/"slideright"/"slideup"/"slidedown"; "smooth wipe left/right" -> "smoothleft"/"smoothright"; "circle open"/"circle close"/"iris in"/"iris out" -> "circleopen"/"circleclose"; "radial wipe"/"clock wipe" -> "radial"; "pixelate transition"/"pixel wipe" -> "pixelize"; "zoom transition"/"zoom into the next clip" -> "zoomin"; "blur transition" -> "hblur"; "squeeze horizontally/vertically" -> "squeezeh"/"squeezev"; "diagonal wipe" -> "diagtl"; "window blinds" -> "hlwind"; "cover left" -> "coverleft"; "reveal right" -> "revealright"; "wipe left/right/up/down" -> "wipeleft"/"wiperight"/"wipeup"/"wipedown"; "fade to white" -> "fadewhite"; "fade through black" -> "fadeblack". Omit or null for a hard cut.',
+  '- looks and colour grades (set "effect"): ' + STYLES.map((s) => '"' + s.name + '"/"' + s.slug + '"').join(', ') + '; "punch-in"/"snap zoom" and "shake"/"handheld". A look can differ per scene: give different scenes different slugs when the user asks for it.',
+  '- effects apply only to the scene(s) the user names; when they ask for a montage or B-roll use several looks for variety.',
   '- punch-in / snap zoom: effect "punch-in". Handheld / camera shake: effect "shake".',
   '- intro / hook / opening: the first segment; outro / ending / payoff: the last segment. "highlight reel" / "trailer": short punchy segments with effects and transitions.',
   '- vertical / 9:16 / square reframe: keep the most central stretch; colour grade / look: choose the closest style slug.',
+  '- GIF / sticker overlays: "add a gif of fire", "giphy party parrot", "sticker of a cat", "reaction gif", "meme of ...", "emoji". Set "overlay" to a SHORT Giphy search phrase (2-4 words, e.g. "fire", "party parrot", "mind blown", "cat typing") and "overlayKind" to "sticker" for a transparent cutout or "gif" for a rectangular GIF. "overlayPosition" is "tr", "tl", "bl", "center" or "br" (default bottom-right). Overlays usually sit on the scene(s) the user names, or the whole edit for a montage; a "full screen" GIF covers the frame. Leave "overlay": null when no GIF, sticker, meme or emoji is requested.',
 ].join('\n')
 
 function recipeHelp(recipes: StyleRecipe[] | undefined): string {
@@ -724,11 +993,12 @@ function modelPrompt(sources: SourceInfo[], maxSegments: number, recipes?: Style
   return (
     'You are a video editor who turns a plain-English editing request into exact cut ranges. Available sources, in order: ' +
     `${list}. ` +
-    'Reply with ONLY JSON: {"segments":[{"source":<clip number starting at 1>,"start":<seconds>,"end":<seconds>,"effect":"<style slug or null>","speed":<number or null>,"reverse":<true or null>,"transition":"<dissolve|whip|flash|fade or null>"}]} ' +
+    'Reply with ONLY JSON: {"segments":[{"source":<clip number starting at 1>,"start":<seconds>,"end":<seconds>,"effect":"<style slug or null>","speed":<number or null>,"reverse":<true or null>,"transition":"<dissolve|whip|flash|fade|slideleft|slideright|slideup|slidedown|smoothleft|smoothright|circleopen|circleclose|radial|pixelize|zoomin|hblur|squeezeh|squeezev|diagtl|hlwind|coverleft|revealright|wipeleft|wiperight|wipeup|wipedown|fadeblack|fadewhite or null>","overlay":"<short Giphy search term, or null>","overlayKind":"<gif|sticker|null>","overlayPosition":"<br|bl|tr|tl|center|null>"}]} ' +
     `— the parts to KEEP, in playing order, at most ${maxSegments} segments in total, each at least ${MIN_SEGMENT}s. ` +
     'Use seconds (numbers) for start and end. "source" is the clip number (1 for the first clip). ' +
     `Optional "effect" is one of these slugs, or null for no effect: ${STYLE_HELP}. ` +
     'Optional "speed" is 0.25-4 (omit for normal). "reverse": true plays that range backwards. "transition" is how that segment enters. ' +
+    'Optional "overlay" is a short Giphy search term for a GIF or sticker composited over that scene (null when none is wanted); "overlayKind" is "gif" or "sticker"; "overlayPosition" is "br", "bl", "tr", "tl" or "center". ' +
     'Set an effect, speed or transition only when the user asks for it (or the request clearly calls for it). ' +
     'If the user says to remove or cut out a range, return the parts before and after it. ' +
     'If the user names no specific time for a clip, keep the whole clip (or the most interesting stretch up to 15 seconds). ' +
@@ -772,6 +1042,9 @@ async function askModel(instruction: string, sources: SourceInfo[], recipes?: St
       speed?: unknown
       reverse?: unknown
       transition?: unknown
+      overlay?: unknown
+      overlayKind?: unknown
+      overlayPosition?: unknown
     }
     const rawSource = r.source ?? r.clip ?? 1
     let source = typeof rawSource === 'number' ? rawSource : typeof rawSource === 'string' ? Number(rawSource.replace(/[^\d]/g, '')) : 1
@@ -784,6 +1057,9 @@ async function askModel(instruction: string, sources: SourceInfo[], recipes?: St
     const speed = clampSpeed(r.speed)
     const reverse = r.reverse === true || r.reverse === 'true'
     const transition = normalizeTransition(r.transition)
+    const overlay = typeof r.overlay === 'string' && r.overlay.trim() && r.overlay.trim().toLowerCase() !== 'null' ? normalizeOverlayTerm(r.overlay) : undefined
+    const overlayKind: 'gif' | 'sticker' = r.overlayKind === 'sticker' ? 'sticker' : 'gif'
+    const overlayPosition = normalizeOverlayPosition(typeof r.overlayPosition === 'string' ? r.overlayPosition.trim().toLowerCase() : undefined)
     clean.push({
       source,
       start,
@@ -792,6 +1068,7 @@ async function askModel(instruction: string, sources: SourceInfo[], recipes?: St
       ...(speed ? { speed } : {}),
       ...(reverse ? { reverse: true } : {}),
       ...(transition ? { transition } : {}),
+      ...(overlay ? { overlay, overlayKind, overlayPosition } : {}),
     })
   }
   return tidy(clean, sources, maxSegments)
@@ -819,6 +1096,7 @@ export function planFromReference(sources: SourceInfo[], reference: ReferenceCut
   const effects = findEffects(instruction)
   const transition = findTransition(instruction)
   const motion = findMotion(instruction)
+  const overlay = findOverlays(instruction)[0]
   const recipes = recalled.map((r) => r.slug).filter((slug) => normalizeEffect(slug) !== undefined)
   // Only borrow a recalled look when the instruction asks for one; "match the cuts" alone is rhythm only.
   const wantsLook = /\b(?:look|style|vibe|aesthetic|feel|like\s+the\s+reference|same\s+(?:look|style|feel))\b/i.test(instruction) && !/\bmatch\s+(?:the\s+)?(?:cuts?|edit|pacing|rhythm)\s*(?:only)?\s*$/i.test(instruction)
@@ -852,6 +1130,7 @@ export function planFromReference(sources: SourceInfo[], reference: ReferenceCut
           ...(first ? { transition: i > 0 ? transition : undefined } : {}),
           ...(motion.speed ? { speed: motion.speed } : {}),
           ...(motion.reverse ? { reverse: true } : {}),
+          ...overlayFields(overlay),
         })
       }
       sourceStart += take

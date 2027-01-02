@@ -11,10 +11,11 @@ import { fileURLToPath } from 'node:url'
 import { resolveSuggest } from './agent.js'
 import { cutModelEnabled, planMultiCut, type ReferenceCuts, type StyleRecipe } from './cut-plan.js'
 import { BOX_SETUP_URL, boxEnabled, contentHeaders, contentUrl, uploadFile } from './connectors/box.js'
+import { fetchOverlay, findOverlay, gifMedia, giphyEnabled, searchGifs, trendingGifs, type GiphyKind } from './connectors/giphy.js'
 import { HF_SETUP_URL, hfEnabled, transferVideo } from './connectors/huggingface.js'
 import { nvidiaEnabled } from './connectors/nvidia.js'
 import { RECIPES, libraryEnabled, memoryEnabled, recallRecipes, remember, seedRecipes } from './connectors/pinecone.js'
-import { MAX_UPLOAD_BYTES, VideoError, cutClips, detectCuts, grabFrame, probeVideo, renderStyle, type VideoInfo } from './render.js'
+import { MAX_UPLOAD_BYTES, VideoError, cutClips, detectCuts, grabFrame, overlayKey, probeVideo, renderStyle, type OverlaySource, type VideoInfo } from './render.js'
 import { fetchSource } from './source.js'
 import { STYLES } from './styles.js'
 
@@ -40,6 +41,7 @@ app.get('/health', (c) =>
     box: boxEnabled(),
     cut: true,
     cutModel: cutModelEnabled(),
+    giphy: giphyEnabled(),
   }),
 )
 
@@ -305,6 +307,40 @@ app.post('/cut', async (c) => {
       const how = plan.source === 'reference' ? `matched to the reference's rhythm` : plan.source === 'model' ? 'understood by the editor model' : 'parsed from your instruction'
       await step(`Planned ${sceneWord}, ${how}`, { source: plan.source, scenes: plan.segments.length })
 
+      // Resolve every requested GIF / sticker overlay through Giphy. A missing
+      // overlay never fails the edit — the scene simply renders without it.
+      const overlayAssets: Record<string, OverlaySource> = {}
+      const picks: { term: string; id: string; title: string; kind: GiphyKind; page: string }[] = []
+      const wanted = new Map<string, { term: string; kind: GiphyKind }>()
+      for (const seg of plan.segments) {
+        if (!seg.overlay) continue
+        const key = overlayKey(seg.overlay)
+        if (!wanted.has(key)) wanted.set(key, { term: seg.overlay, kind: seg.overlayKind === 'sticker' ? 'sticker' : 'gif' })
+      }
+      if (wanted.size > 0) {
+        const ovDir = join(dir, 'overlays')
+        await mkdir(ovDir, { recursive: true })
+        let index = 0
+        for (const [key, want] of wanted) {
+          index += 1
+          await step(`Searching Giphy for "${want.term}"`, { overlay: want.term })
+          try {
+            const item = await findOverlay(want.term, want.kind)
+            if (!item) {
+              await step(`No GIF found for "${want.term}" — that scene renders without it`, { overlay: want.term, missing: true })
+              continue
+            }
+            await step(`Giphy: ${item.title}`, { overlay: want.term, gif: item.id })
+            const asset = await fetchOverlay(item, ovDir, `ov-${index}`)
+            overlayAssets[key] = { path: asset.path, format: asset.format }
+            picks.push({ term: want.term, id: item.id, title: item.title, kind: item.kind, page: item.page })
+          } catch (err) {
+            console.error('giphy overlay failed:', err instanceof Error ? err.message : err)
+            await step(`Couldn't load a GIF for "${want.term}" — that scene renders without it`, { overlay: want.term, missing: true })
+          }
+        }
+      }
+
       const outputPath = join(dir, 'cut.mp4')
       await cutClips(
         paths.map((path, i) => ({ path, info: infos[i] })),
@@ -314,6 +350,7 @@ app.post('/cut', async (c) => {
           void step(label, { scene: done, scenes: total })
           if (done === total) void step('Joining the scenes')
         },
+        overlayAssets,
       )
       const mp4 = await readFile(outputPath)
 
@@ -351,6 +388,7 @@ app.post('/cut', async (c) => {
         cuts: plan.cuts,
         output: Math.round(outSeconds * 100) / 100,
         recipes: recalled.map((r) => ({ slug: r.slug, name: r.name, summary: r.summary, score: r.score })),
+        ...(picks.length > 0 ? { picks } : {}),
         ...(shareUrl ? { shareUrl } : {}),
         ...(boxUrl ? { boxUrl } : {}),
         ...(boxFileId ? { boxFileId } : {}),
@@ -368,6 +406,57 @@ app.post('/cut', async (c) => {
       await rm(dir, { recursive: true, force: true }).catch(() => {})
     }
   })
+})
+
+// Giphy search for the editor. `type=stickers` returns transparent cutouts,
+// anything else returns GIFs. An empty query returns what is trending.
+app.get('/gifs/search', async (c) => {
+  const q = (c.req.query('q') || '').trim().slice(0, 60)
+  const kind: GiphyKind = /^stickers?$/i.test(c.req.query('type') || '') ? 'sticker' : 'gif'
+  const limit = Math.max(1, Math.min(24, Number(c.req.query('limit') || 12) || 12))
+  try {
+    const items = q ? await searchGifs(q, { kind, limit }) : await trendingGifs({ kind, limit })
+    return c.json({ query: q, type: kind === 'sticker' ? 'stickers' : 'gifs', items })
+  } catch (err) {
+    console.error('giphy search failed:', err instanceof Error ? err.message : err)
+    return c.json({ error: 'Giphy is not reachable right now.' }, 502)
+  }
+})
+
+// Giphy's trending GIFs / stickers (used to populate the deck before typing).
+app.get('/gifs/trending', async (c) => {
+  const kind: GiphyKind = /^stickers?$/i.test(c.req.query('type') || '') ? 'sticker' : 'gif'
+  const limit = Math.max(1, Math.min(24, Number(c.req.query('limit') || 12) || 12))
+  try {
+    return c.json({ type: kind === 'sticker' ? 'stickers' : 'gifs', items: await trendingGifs({ kind, limit }) })
+  } catch (err) {
+    console.error('giphy trending failed:', err instanceof Error ? err.message : err)
+    return c.json({ error: 'Giphy is not reachable right now.' }, 502)
+  }
+})
+
+// Stream a Giphy animation through this origin so the editor can preview it
+// without third-party scripts or hotlink issues. Only whitelisted Giphy media
+// URLs are ever fetched. `?type=gif` returns the animated GIF, `?type=still` a
+// preview image, default is the compact MP4.
+app.get('/gifs/file/:id', async (c) => {
+  const id = c.req.param('id')
+  if (!/^[A-Za-z0-9]{1,64}$/.test(id)) return c.json({ error: 'Not found.' }, 404)
+  const typeParam = c.req.query('type')
+  const type = typeParam === 'gif' ? 'gif' : typeParam === 'still' ? 'still' : 'mp4'
+  try {
+    const media = await gifMedia(id, type)
+    if (!media) return c.json({ error: 'Giphy did not return that GIF.' }, 404)
+    const upstream = await fetch(media.url, { signal: AbortSignal.timeout(20000) })
+    if (!upstream.ok) return c.json({ error: 'Giphy did not return that GIF.' }, 502)
+    const headers = new Headers({ 'content-type': upstream.headers.get('content-type') || media.contentType, 'cache-control': 'public, max-age=3600' })
+    const len = upstream.headers.get('content-length')
+    if (len) headers.set('content-length', len)
+    return new Response(upstream.body, { status: 200, headers })
+  } catch (err) {
+    console.error('giphy proxy failed:', err instanceof Error ? err.message : err)
+    return c.json({ error: 'Giphy is not reachable right now.' }, 502)
+  }
 })
 
 // The clipping-style library: the catalogued looks plus the editing
@@ -534,7 +623,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 const STATIC_DIR = process.env.STATIC_DIR || join(here, 'dist')
 const INDEX_HTML = join(STATIC_DIR, 'index.html')
 const hasStatic = existsSync(INDEX_HTML)
-const API_PATHS = ['/health', '/suggest', '/remember', '/transfer', '/render', '/cut', '/library', '/box']
+const API_PATHS = ['/health', '/suggest', '/remember', '/transfer', '/render', '/cut', '/library', '/box', '/gifs']
 
 if (hasStatic) {
   app.use(
@@ -566,7 +655,7 @@ app.notFound((c) => {
 const port = Number(process.env.PORT ?? 8787)
 serve({ fetch: app.fetch, port, hostname: '0.0.0.0' }, (info) => {
   console.log(
-    `clippity-agent listening on :${info.port} (chat=${chatMode()}, memory=${memoryEnabled() ? 'pinecone' : 'off'}, library=${libraryEnabled() ? `${RECIPES.length} recipes` : 'off'}, box=${boxEnabled() ? 'on' : 'off'}, static=${hasStatic ? STATIC_DIR : 'off'})`,
+    `clippity-agent listening on :${info.port} (chat=${chatMode()}, memory=${memoryEnabled() ? 'pinecone' : 'off'}, library=${libraryEnabled() ? `${RECIPES.length} recipes` : 'off'}, box=${boxEnabled() ? 'on' : 'off'}, giphy=${giphyEnabled() ? 'on' : 'off'}, static=${hasStatic ? STATIC_DIR : 'off'})`,
   )
   if (libraryEnabled()) {
     // Keep the Pinecone style library in step with the code on every boot.

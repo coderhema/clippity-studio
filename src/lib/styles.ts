@@ -14,8 +14,22 @@ export const ACCENTS: Record<string, string> = {
   morphing: '#E8636B',
   trip: '#A100F2',
   void: '#6B7280',
+  'glitch': '#00E5FF',
+  'film': '#B8834A',
+  'golden': '#FFB52E',
+  'dream': '#FF9EC2',
+  'night-vision': '#39FF14',
+  'thermal': '#FF4A1C',
+  'pixelate': '#22C55E',
+  'sketch': '#D1D5DB',
+  'neon': '#FC087D',
+  'spin': '#14B8A6',
+  'zoom': '#EAB308',
 }
 
+// Only the original nine looks are curated from Eyecandy; the rest are built in-house.
+const EYECANDY = new Set(['vhs', 'aspect-ratio-switch', 'fisheye', 'kaleidoscope', 'slit-scan', 'wigglegram', 'morphing', 'trip', 'void'])
+export const hasEyecandy = (s: Style) => EYECANDY.has(s.slug)
 export const styleUrl = (s: Style) => `https://eyecannndy.com/technique/${s.slug}`
 
 export const STYLES: Style[] = [
@@ -28,6 +42,17 @@ export const STYLES: Style[] = [
   { slug: 'morphing', name: 'Morphing', summary: 'One shape becomes another', edit: 'Match two subjects in frame and blend between them on the cut.', tags: ['transition', 'smooth', 'transform', 'surreal', 'before', 'after'] },
   { slug: 'trip', name: 'Trip', summary: 'Altered perception', edit: 'Layer echo trails, colour drift and a slow zoom.', tags: ['dreamy', 'woozy', 'psychedelic', 'surreal', 'night', 'party'] },
   { slug: 'void', name: 'Void', summary: 'Empty dream space', edit: 'Isolate the subject and replace the background with a flat field.', tags: ['minimal', 'minimalist', 'clean', 'calm', 'product', 'dreamy'] },
+  { slug: 'glitch', name: 'Glitch', summary: 'RGB split and datamosh noise', edit: 'Split the colour channels, smear frames together and dust it with digital noise.', tags: ['broken', 'tech', 'cyber', 'digital', 'error', 'corrupt', 'vaporwave', 'glitchy'] },
+  { slug: 'film', name: 'Vintage film', summary: 'Warm sepia film stock', edit: 'Sepia colour matrix, soft grain, a gentle vignette and a touch of contrast.', tags: ['sepia', 'vintage film', 'classic', 'memory', 'home movie', 'film', 'super8', '8mm'] },
+  { slug: 'golden', name: 'Golden hour', summary: 'Warm sunset grade', edit: 'Push the highlights warm and gold, lift the shadows and soften with a vignette.', tags: ['warm', 'sunset', 'sun', 'summer', 'gold', 'golden hour', 'wedding', 'romantic'] },
+  { slug: 'dream', name: 'Dream glow', summary: 'Soft hazy bloom', edit: 'Blur the frame, lift the brightness and tint the shadows pink and blue.', tags: ['soft', 'hazy', 'ethereal', 'sleepy', 'glow', 'fantasy', 'romantic', 'aesthetic'] },
+  { slug: 'night-vision', name: 'Night vision', summary: 'Green low-light camera', edit: 'Crush the reds, flood the frame green, add grain and a lens vignette.', tags: ['spy', 'military', 'green', 'surveillance', 'night vision', 'finder'] },
+  { slug: 'thermal', name: 'Thermal', summary: 'Infrared heat camera', edit: 'Go monochrome, raise contrast and map the tones onto a magma heat palette.', tags: ['heat', 'infrared', 'predator', 'fire', 'hot', 'science', 'thermal camera', 'false color'] },
+  { slug: 'pixelate', name: 'Pixelate', summary: 'Chunky 8-bit pixels', edit: 'Average the frame down into large blocks for a retro arcade mosaic.', tags: ['8-bit', '8bit', 'arcade', 'mosaic', 'low res', 'censored', 'game', 'pixels', 'pixel'] },
+  { slug: 'sketch', name: 'Sketch', summary: 'Pencil outline drawing', edit: 'Find the edges, invert them and lift the contrast for a hand-drawn line look.', tags: ['drawing', 'pencil', 'comic', 'cartoon', 'line art', 'anime', 'illustration', 'sketch'] },
+  { slug: 'neon', name: 'Neon edges', summary: 'Glowing colour outlines', edit: 'Trace every edge, saturate it and cycle the hue so the lines pulse like neon.', tags: ['outline', 'cyberpunk', 'glow', 'club', 'rave', 'electric', 'neon'] },
+  { slug: 'spin', name: 'Spin', summary: 'Rolling frame rotation', edit: 'Rotate the frame steadily on a black canvas for a dizzying spiral.', tags: ['rotate', 'rotation', 'dizzy', 'roll', 'falling', 'tilt', 'spinning', 'spin'] },
+  { slug: 'zoom', name: 'Slow zoom', summary: 'Ken Burns push-in', edit: 'Creep slowly toward the centre of the frame for a documentary-style push.', tags: ['ken burns', 'push', 'dolly', 'drift', 'slow zoom', 'documentary', 'focus', 'zoom'] },
 ]
 
 // Keyword match, not a model. Swap this for your agent: same input, same output.

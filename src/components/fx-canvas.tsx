@@ -124,6 +124,180 @@ function makeEffect(slug: string | undefined): Draw {
       ctx.fillStyle = '#eef0f4'
       ctx.fillRect(0, 0, W, H)
     },
+    glitch: (ctx, src, t) => {
+      const jitter = Math.sin(t * 37) * 4 + (Math.floor(t * 9) % 3) * 2
+      ctx.globalCompositeOperation = 'lighter'
+      ctx.filter = 'none'
+      ctx.drawImage(src, jitter + 6, 0)
+      ctx.filter = 'saturate(1.4)'
+      ctx.globalCompositeOperation = 'screen'
+      ctx.drawImage(src, -jitter - 8, 2)
+      ctx.globalCompositeOperation = 'source-over'
+      ctx.filter = 'saturate(1.35) contrast(1.12)'
+      ctx.globalAlpha = 0.45
+      ctx.drawImage(src, 0, 0)
+      ctx.globalAlpha = 1
+      for (let k = 0; k < 5; k++) {
+        const band = (Math.sin(t * 13 + k * 1.7) * 0.5 + 0.5) * (H - 24)
+        const off = Math.sin(t * 53 + k * 2.1) * 26
+        ctx.drawImage(src, 0, band, W, 12, off, band, W, 12)
+      }
+      ctx.filter = 'none'
+      ctx.fillStyle = 'rgba(0, 229, 255, 0.06)'
+      for (let y = 0; y < H; y += 4) ctx.fillRect(0, y, W, 1)
+    },
+    film: (ctx, src, t) => {
+      ctx.filter = 'sepia(0.65) saturate(1.05) contrast(1.1) brightness(0.96)'
+      ctx.drawImage(src, 0, 0)
+      ctx.filter = 'none'
+      for (let i = 0; i < 260; i++) {
+        const a = Math.abs(Math.sin(i * 12.9898 + Math.floor(t * 24) * 78.233)) % 1
+        const b = Math.abs(Math.sin(i * 39.3467 + Math.floor(t * 24) * 11.135)) % 1
+        const c = Math.abs(Math.sin(i * 7.13 + Math.floor(t * 24) * 53.21)) % 1
+        ctx.fillStyle = c > 0.5 ? `rgba(255,236,200,${0.05 + a * 0.12})` : `rgba(30,16,6,${0.05 + a * 0.12})`
+        ctx.fillRect(a * W, b * H, 1 + c * 2, 1 + a * 2)
+      }
+      const v = ctx.createRadialGradient(W / 2, H / 2, H * 0.35, W / 2, H / 2, W * 0.7)
+      v.addColorStop(0, 'transparent')
+      v.addColorStop(1, 'rgba(20,10,0,0.55)')
+      ctx.fillStyle = v
+      ctx.fillRect(0, 0, W, H)
+    },
+    golden: (ctx, src) => {
+      ctx.filter = 'saturate(1.18) contrast(1.08) brightness(1.04) sepia(0.28)'
+      ctx.drawImage(src, 0, 0)
+      ctx.filter = 'none'
+      ctx.globalCompositeOperation = 'soft-light'
+      const warm = ctx.createLinearGradient(0, 0, W, H)
+      warm.addColorStop(0, 'rgba(255,181,46,0.55)')
+      warm.addColorStop(0.6, 'rgba(255,120,40,0.35)')
+      warm.addColorStop(1, 'rgba(255,210,120,0.5)')
+      ctx.fillStyle = warm
+      ctx.fillRect(0, 0, W, H)
+      ctx.globalCompositeOperation = 'source-over'
+      const v = ctx.createRadialGradient(W / 2, H / 2, H * 0.45, W / 2, H / 2, W * 0.72)
+      v.addColorStop(0, 'transparent')
+      v.addColorStop(1, 'rgba(90,40,0,0.35)')
+      ctx.fillStyle = v
+      ctx.fillRect(0, 0, W, H)
+    },
+    dream: (ctx, src) => {
+      ctx.filter = 'blur(4px) brightness(1.08) saturate(1.25)'
+      ctx.drawImage(src, 0, 0)
+      ctx.filter = 'none'
+      ctx.globalCompositeOperation = 'screen'
+      const haze = ctx.createLinearGradient(0, 0, W, H)
+      haze.addColorStop(0, 'rgba(255,158,194,0.28)')
+      haze.addColorStop(1, 'rgba(140,180,255,0.24)')
+      ctx.fillStyle = haze
+      ctx.fillRect(0, 0, W, H)
+      ctx.globalCompositeOperation = 'source-over'
+      ctx.filter = 'blur(3px) brightness(1.05) saturate(1.2)'
+      ctx.globalAlpha = 0.35
+      ctx.drawImage(src, 0, 0)
+      ctx.globalAlpha = 1
+      ctx.filter = 'none'
+    },
+    'night-vision': (ctx, src, t) => {
+      ctx.filter = 'grayscale(1) contrast(1.25) brightness(1.08)'
+      ctx.drawImage(src, 0, 0)
+      ctx.filter = 'none'
+      ctx.globalCompositeOperation = 'multiply'
+      ctx.fillStyle = '#39ff14'
+      ctx.fillRect(0, 0, W, H)
+      ctx.globalCompositeOperation = 'screen'
+      ctx.fillStyle = 'rgba(10,80,20,0.35)'
+      ctx.fillRect(0, 0, W, H)
+      ctx.globalCompositeOperation = 'source-over'
+      for (let y = 0; y < H; y += 3) {
+        ctx.fillStyle = 'rgba(0,0,0,0.12)'
+        ctx.fillRect(0, y, W, 1)
+      }
+      for (let i = 0; i < 90; i++) {
+        const a = Math.abs(Math.sin(i * 12.9898 + Math.floor(t * 24) * 78.233)) % 1
+        const b = Math.abs(Math.sin(i * 39.3467 + Math.floor(t * 24) * 11.135)) % 1
+        ctx.fillStyle = `rgba(180,255,180,${0.08 + a * 0.16})`
+        ctx.fillRect(a * W, b * H, 2, 2)
+      }
+      const v = ctx.createRadialGradient(W / 2, H / 2, H * 0.4, W / 2, H / 2, W * 0.7)
+      v.addColorStop(0, 'transparent')
+      v.addColorStop(1, 'rgba(0,20,0,0.65)')
+      ctx.fillStyle = v
+      ctx.fillRect(0, 0, W, H)
+    },
+    thermal: (ctx, src) => {
+      ctx.filter = 'grayscale(1) contrast(1.5) brightness(1.02)'
+      ctx.drawImage(src, 0, 0)
+      ctx.filter = 'none'
+      ctx.globalCompositeOperation = 'multiply'
+      const heat = ctx.createLinearGradient(0, H, W, 0)
+      heat.addColorStop(0, '#050016')
+      heat.addColorStop(0.3, '#5a1070')
+      heat.addColorStop(0.55, '#d13b2e')
+      heat.addColorStop(0.8, '#ff9d2a')
+      heat.addColorStop(1, '#fff3b0')
+      ctx.fillStyle = heat
+      ctx.fillRect(0, 0, W, H)
+      ctx.globalCompositeOperation = 'screen'
+      ctx.fillStyle = 'rgba(120,20,120,0.18)'
+      ctx.fillRect(0, 0, W, H)
+      ctx.globalCompositeOperation = 'source-over'
+    },
+    pixelate: (ctx, src) => {
+      const bw = Math.max(8, Math.round(W / 22))
+      const bh = Math.max(5, Math.round(H / 22))
+      const small = canvas(bw, bh)
+      const sc = small.getContext('2d')!
+      sc.drawImage(src, 0, 0, bw, bh)
+      ctx.imageSmoothingEnabled = false
+      ctx.drawImage(small, 0, 0, bw, bh, 0, 0, W, H)
+      ctx.imageSmoothingEnabled = true
+    },
+    sketch: (ctx, src) => {
+      const grey = canvas()
+      const g = grey.getContext('2d')!
+      g.filter = 'grayscale(1) contrast(1.1)'
+      g.drawImage(src, 0, 0)
+      // pencil look: divide a white page by a blurred negative of the frame
+      ctx.filter = 'grayscale(1) contrast(1.25) brightness(1.08)'
+      ctx.drawImage(grey, 0, 0)
+      ctx.filter = 'blur(6px) invert(1) grayscale(1)'
+      ctx.globalCompositeOperation = 'color-dodge'
+      ctx.drawImage(grey, 0, 0)
+      ctx.filter = 'none'
+      ctx.globalCompositeOperation = 'source-over'
+    },
+    neon: (ctx, src, t) => {
+      const grey = canvas()
+      const g = grey.getContext('2d')!
+      g.filter = 'grayscale(1) contrast(1.2)'
+      g.drawImage(src, 0, 0)
+      ctx.filter = 'invert(1) grayscale(1) blur(2px)'
+      ctx.drawImage(grey, 0, 0)
+      ctx.globalCompositeOperation = 'color-dodge'
+      ctx.filter = 'none'
+      ctx.drawImage(grey, 0, 0)
+      ctx.globalCompositeOperation = 'source-over'
+      ctx.filter = `saturate(4) hue-rotate(${(t * 90) % 360}deg) contrast(1.3) blur(1px)`
+      ctx.globalAlpha = 0.85
+      ctx.drawImage(ctx.canvas, 0, 0)
+      ctx.globalAlpha = 1
+      ctx.filter = 'none'
+    },
+    spin: (ctx, src, t) => {
+      ctx.fillStyle = '#000'
+      ctx.fillRect(0, 0, W, H)
+      ctx.translate(W / 2, H / 2)
+      ctx.rotate(t * 1.4)
+      ctx.drawImage(src, -W / 2, -H / 2)
+    },
+    zoom: (ctx, src, t) => {
+      const cycle = (t % 8) / 8
+      const s = 1 + cycle * 0.4
+      const w = W * s
+      const h = H * s
+      ctx.drawImage(src, (W - w) / 2, (H - h) / 2, w, h)
+    },
   }
   return (slug && effects[slug]) || ((ctx, src) => ctx.drawImage(src, 0, 0))
 }

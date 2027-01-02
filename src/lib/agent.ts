@@ -123,9 +123,16 @@ export type CutSegment = {
   speed?: number
   reverse?: boolean
   transition?: string
+  /** Giphy overlay drawn on top of this scene (search phrase). */
+  overlay?: string
+  overlayKind?: 'gif' | 'sticker'
+  overlayPosition?: 'br' | 'bl' | 'tr' | 'tl' | 'center'
 }
 
 export type CutRecipe = { slug: string; name: string; summary: string; score?: number }
+
+/** A Giphy GIF or sticker the agent picked for an overlay. */
+export type CutPick = { term: string; id: string; title: string; kind: 'gif' | 'sticker'; page?: string }
 
 export type CutResult = {
   blob: Blob
@@ -142,6 +149,8 @@ export type CutResult = {
   output?: number
   /** Clipping techniques recalled from the style library. */
   recipes?: CutRecipe[]
+  /** Giphy GIFs / stickers the agent added on top of scenes. */
+  picks?: CutPick[]
   /** Box shared link, when the connection allows one. */
   shareUrl?: string
   /** Link to open the stored edit in Box. */
@@ -153,7 +162,21 @@ export type CutResult = {
 }
 
 /** A progress line streamed by the agent while it works. */
-export type CutStep = { label: string; clip?: number; scene?: number; scenes?: number; recipes?: number; offline?: boolean }
+export type CutStep = {
+  label: string
+  clip?: number
+  scene?: number
+  scenes?: number
+  recipes?: number
+  offline?: boolean
+  source?: string
+  /** A Giphy GIF id the agent selected. */
+  gif?: string
+  /** Overlay phrase being searched for. */
+  overlay?: string
+  /** An overlay could not be found; its scene renders without it. */
+  missing?: boolean
+}
 
 type CutEvent =
   | ({ type: 'step' } & CutStep)
@@ -178,6 +201,7 @@ function toResult(ev: Record<string, unknown>): CutResult {
     cuts: Array.isArray(ev.cuts) ? (ev.cuts as number[]) : undefined,
     output: typeof ev.output === 'number' ? ev.output : undefined,
     recipes: Array.isArray(ev.recipes) ? (ev.recipes as CutRecipe[]) : undefined,
+    picks: Array.isArray(ev.picks) ? (ev.picks as CutPick[]) : undefined,
     shareUrl: typeof ev.shareUrl === 'string' ? ev.shareUrl : undefined,
     boxUrl,
     boxFileId: typeof ev.boxFileId === 'string' ? ev.boxFileId : undefined,

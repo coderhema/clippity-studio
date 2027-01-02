@@ -165,6 +165,34 @@ export function styleChain(slug: string, w: number, h: number): string {
       return `fps=24,zoompan=z='min(zoom+0.0015,1.25)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${w}x${h}:fps=24,hue=h='t*20':s=1.5`
     case 'void':
       return `eq=saturation=0:contrast=1.25,pad=iw+40:ih+40:20:20:color=white,noise=alls=6:allf=t+u,vignette=PI/6`
+    case 'glitch':
+      // shifted colour channels, frame smear and digital dust
+      return `eq=saturation=1.35:contrast=1.12,rgbashift=rh=6:gh=-3:bh=-8:edge=wrap,tmix=frames=4:weights='1 1 1 1',noise=alls=14:allf=t+u`
+    case 'film':
+      // sepia colour matrix + grain + vignette
+      return `colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131:0,eq=saturation=1.05:contrast=1.1:gamma=0.96,vignette=PI/4,noise=alls=16:allf=t+u`
+    case 'golden':
+      return `colorbalance=rs=.28:gs=.08:bs=-.24,eq=saturation=1.15:contrast=1.08:brightness=0.03:gamma=0.98,vignette=PI/4.5,noise=alls=10:allf=t+u`
+    case 'dream':
+      return `gblur=sigma=2.4,eq=brightness=0.06:saturation=1.35:contrast=1.04,colorbalance=rs=0.06:bs=0.09`
+    case 'night-vision':
+      return `colorbalance=rs=-0.25:gs=0.75:bs=-0.35,eq=saturation=1.25:contrast=1.18:brightness=0.02,noise=alls=10:allf=t+u,vignette=PI/4`
+    case 'thermal':
+      return `hue=s=0,eq=contrast=1.35:brightness=-0.04,pseudocolor=preset=magma`
+    case 'pixelate': {
+      // pixelize wants literal integer block sizes, so derive them from the canvas
+      const bw = Math.max(4, Math.round(w / 44))
+      const bh = Math.max(3, Math.round(h / 44))
+      return `pixelize=width=${bw}:height=${bh}:mode=avg`
+    }
+    case 'sketch':
+      return `hue=s=0,edgedetect=low=0.08:high=0.22,negate,eq=contrast=1.25:brightness=0.04`
+    case 'neon':
+      return `edgedetect=mode=colormix:low=0.04:high=0.18,eq=saturation=3:contrast=1.25:brightness=0.05,hue=h='t*90',gblur=sigma=1.1`
+    case 'spin':
+      return `rotate=a='t*1.4':c=black:ow=${w}:oh=${h},scale=${w}:${h}`
+    case 'zoom':
+      return `fps=${CUT_FPS},zoompan=z='min(zoom+0.002,1.4)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${w}x${h}:fps=${CUT_FPS}`
     default:
       throw new VideoError(422, `Unknown style "${slug}".`)
   }
@@ -245,13 +273,72 @@ const CUT_TIMEOUT_MS = Number(process.env.CUT_TIMEOUT_MS || 150000)
 const CUT_FPS = Number(process.env.CUT_FPS || 30)
 const FADE_SECONDS = 0.25
 const FLASH_SECONDS = 0.18
-const XFADE_SECONDS: Record<string, number> = { dissolve: 0.4, whip: 0.2 }
+const XFADE_SECONDS: Record<string, number> = {
+  dissolve: 0.4,
+  whip: 0.2,
+  slideleft: 0.35,
+  slideright: 0.35,
+  slideup: 0.35,
+  slidedown: 0.35,
+  smoothleft: 0.35,
+  smoothright: 0.35,
+  circleopen: 0.5,
+  circleclose: 0.5,
+  radial: 0.6,
+  pixelize: 0.45,
+  zoomin: 0.5,
+  hblur: 0.45,
+  squeezeh: 0.4,
+  squeezev: 0.4,
+  diagtl: 0.45,
+  hlwind: 0.5,
+  coverleft: 0.4,
+  revealright: 0.4,
+  wipeleft: 0.4,
+  wiperight: 0.4,
+  wipeup: 0.4,
+  wipedown: 0.4,
+  fadeblack: 0.5,
+  fadewhite: 0.5,
+}
+/** Transitions built with ffmpeg's xfade blend; the others are filters on one piece. */
+const XFADE_KIND: Record<string, string> = { dissolve: 'fade', whip: 'smoothleft' }
+const isXfade = (t: string | undefined): boolean => Boolean(t && t in XFADE_SECONDS)
+const isBakedFade = (t: string | undefined): boolean => t === 'fade' || t === 'flash'
 
 export type CutSource = { path: string; info?: VideoInfo }
 export type CutProgress = (done: number, total: number, label: string) => void
 const SCENE_THRESHOLD = Number(process.env.SCENE_THRESHOLD || 0.3)
 const DETECT_MAX_SECONDS = Number(process.env.DETECT_MAX_SECONDS || 240)
-type CutTransition = 'dissolve' | 'whip' | 'flash' | 'fade'
+export type CutTransition =
+  | 'dissolve'
+  | 'whip'
+  | 'flash'
+  | 'fade'
+  | 'slideleft'
+  | 'slideright'
+  | 'slideup'
+  | 'slidedown'
+  | 'smoothleft'
+  | 'smoothright'
+  | 'circleopen'
+  | 'circleclose'
+  | 'radial'
+  | 'pixelize'
+  | 'zoomin'
+  | 'hblur'
+  | 'squeezeh'
+  | 'squeezev'
+  | 'diagtl'
+  | 'hlwind'
+  | 'coverleft'
+  | 'revealright'
+  | 'wipeleft'
+  | 'wiperight'
+  | 'wipeup'
+  | 'wipedown'
+  | 'fadeblack'
+  | 'fadewhite'
 export type CutSegment = {
   source?: number
   start: number
@@ -260,8 +347,31 @@ export type CutSegment = {
   /** Playback speed multiplier (0.25–4): 0.5 is slow motion, 2 is fast forward. */
   speed?: number
   reverse?: boolean
-  /** How this segment enters the edit. `dissolve` and `whip` overlap the neighbour. */
+  /** How this segment enters the edit. xfade transitions overlap the neighbour. */
   transition?: CutTransition
+  /** GIF / sticker overlay (Giphy search term) composited over this scene. */
+  overlay?: string
+  overlayKind?: 'gif' | 'sticker'
+  /** Where the overlay sits in the frame (default bottom-right). */
+  overlayPosition?: 'br' | 'bl' | 'tr' | 'tl' | 'center'
+}
+
+/** A downloaded overlay asset, ready to be an ffmpeg input. */
+export type OverlaySource = { path: string; format: 'mp4' | 'gif' }
+
+/** Normalised key used to match a segment's overlay term to its asset. */
+export function overlayKey(term: string): string {
+  return term.trim().toLowerCase().replace(/\s+/g, ' ')
+}
+
+/** Filter snippet placing a scaled overlay for the requested corner. */
+function overlayPlacement(position: CutSegment['overlayPosition'], w: number): { x: string; y: string } {
+  const m = Math.round(w * 0.045)
+  if (position === 'tl') return { x: `${m}`, y: `${m}` }
+  if (position === 'tr') return { x: `W-w-${m}`, y: `${m}` }
+  if (position === 'bl') return { x: `${m}`, y: `H-h-${m}` }
+  if (position === 'center') return { x: '(W-w)/2', y: '(H-h)/2' }
+  return { x: `W-w-${m}`, y: `H-h-${m}` }
 }
 
 /** atempo only takes 0.5–2 per instance, so extreme speeds are chained. */
@@ -311,7 +421,13 @@ function effectChain(slug: string, w: number, h: number): string {
  * flash are baked into the pieces. If the ranges add up to more than
  * CUT_MAX_SECONDS the tail is dropped.
  */
-export async function cutClips(inputs: CutSource[], outputPath: string, segments: CutSegment[], onProgress?: CutProgress): Promise<void> {
+export async function cutClips(
+  inputs: CutSource[],
+  outputPath: string,
+  segments: CutSegment[],
+  onProgress?: CutProgress,
+  overlays: Record<string, OverlaySource> = {},
+): Promise<void> {
   if (inputs.length === 0) throw new VideoError(422, 'No source clip was given.')
   if (segments.length === 0) throw new VideoError(422, 'No usable time range was found in that instruction.')
 
@@ -354,11 +470,33 @@ export async function cutClips(inputs: CutSource[], outputPath: string, segments
       if (r.reverse) vf.push('reverse')
       if (r.reverse || speed !== 1) vf.push(`setpts=PTS/${speed.toFixed(4)}`, `fps=${CUT_FPS}`)
       if (effect) vf.push(effectChain(effect, w, h), `fps=${CUT_FPS}`)
+      // `fade` and `flash` are baked into the piece; xfade transitions blend at the join.
       if (enter === 'fade') vf.push(`fade=t=in:st=0:d=${FADE_SECONDS}`)
       if (enter === 'flash') vf.push(`fade=t=in:st=0:d=${FLASH_SECONDS}:color=white`)
-      if (leave === 'fade') vf.push(`fade=t=out:st=${Math.max(0, r.out - FADE_SECONDS).toFixed(3)}:d=${FADE_SECONDS}`)
-      if (leave === 'flash') vf.push(`fade=t=out:st=${Math.max(0, r.out - FLASH_SECONDS).toFixed(3)}:d=${FLASH_SECONDS}:color=white`)
+      if (isBakedFade(leave)) {
+        const d = leave === 'flash' ? FLASH_SECONDS : FADE_SECONDS
+        vf.push(`fade=t=out:st=${Math.max(0, r.out - d).toFixed(3)}:d=${d}${leave === 'flash' ? ':color=white' : ''}`)
+      }
       vf.push(`scale=${w}:${h}`, 'setsar=1', 'format=yuv420p')
+
+      // A GIF / sticker overlay is a second (looping) input composited over the finished frame.
+      const ov = r.overlay ? overlays[overlayKey(r.overlay)] : undefined
+      const overlayArgs: string[] = []
+      let videoGraph: string
+      if (ov) {
+        // GIFs keep their alpha and loop on their own; MP4 overlays repeat via `-stream_loop`.
+        // The graph's `shortest=1` + the output `-t` bound the result to the scene length.
+        overlayArgs.push(...(ov.format === 'gif' ? ['-ignore_loop', '0'] : ['-stream_loop', '-1']), '-i', ov.path)
+        // 32% of the frame width; the height follows the asset's aspect ratio via the scale filter.
+        const ow = Math.max(16, Math.round(w * 0.32))
+        const { x, y } = overlayPlacement(r.overlayPosition, w)
+        videoGraph =
+          `[0:v]${vf.join(',')}[base];` +
+          `[1:v]scale=${ow}:-2:flags=lanczos,format=rgba[ov];` +
+          `[base][ov]overlay=x=${x}:y=${y}:shortest=1:eof_action=pass,format=yuv420p[v];`
+      } else {
+        videoGraph = `[0:v]${vf.join(',')}[v];`
+      }
 
       const SILENCE = `anullsrc=r=48000:cl=stereo,atrim=duration=${outDur},asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:channel_layouts=stereo`
       let af: string
@@ -371,23 +509,27 @@ export async function cutClips(inputs: CutSource[], outputPath: string, segments
         af = SILENCE
       }
       if (enter === 'fade' || enter === 'flash') af += `,afade=t=in:st=0:d=${FADE_SECONDS}`
-      if (leave === 'fade' || leave === 'flash') af += `,afade=t=out:st=${Math.max(0, r.out - FADE_SECONDS).toFixed(3)}:d=${FADE_SECONDS}`
+      if (isBakedFade(leave)) af += `,afade=t=out:st=${Math.max(0, r.out - FADE_SECONDS).toFixed(3)}:d=${FADE_SECONDS}`
 
-      const graph = `[0:v]${vf.join(',')}[v];${sound[r.source] ? '[0:a]' : ''}${af}[a]`
+      const graph = `${videoGraph}${sound[r.source] ? '[0:a]' : ''}${af}[a]`
       const file = join(tmp, `seg${i}.mp4`)
+      const inputArgs = [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-y',
+        '-ss',
+        r.start.toFixed(3),
+        '-t',
+        r.span.toFixed(3),
+        '-i',
+        inputs[r.source].path,
+        ...overlayArgs,
+      ]
       await capture(
         FFMPEG,
         [
-          '-hide_banner',
-          '-loglevel',
-          'error',
-          '-y',
-          '-ss',
-          r.start.toFixed(3),
-          '-t',
-          r.span.toFixed(3),
-          '-i',
-          inputs[r.source].path,
+          ...inputArgs,
           '-filter_complex',
           graph,
           '-map',
@@ -425,16 +567,7 @@ export async function cutClips(inputs: CutSource[], outputPath: string, segments
             return capture(
               FFMPEG,
               [
-                '-hide_banner',
-                '-loglevel',
-                'error',
-                '-y',
-                '-ss',
-                r.start.toFixed(3),
-                '-t',
-                r.span.toFixed(3),
-                '-i',
-                inputs[r.source].path,
+                ...inputArgs,
                 '-filter_complex',
                 silent,
                 '-map',
@@ -471,7 +604,7 @@ export async function cutClips(inputs: CutSource[], outputPath: string, segments
       onProgress?.(i + 1, ranges.length, `Rendering scene ${i + 1} of ${ranges.length}`)
     }
 
-    const overlap = ranges.some((r, i) => i > 0 && (r.transition === 'dissolve' || r.transition === 'whip'))
+    const overlap = ranges.some((r, i) => i > 0 && isXfade(r.transition))
     if (files.length === 1) {
       await copyFile(files[0], outputPath)
     } else if (!overlap) {
@@ -527,9 +660,9 @@ export async function cutClips(inputs: CutSource[], outputPath: string, segments
         const di = durs[i]
         const vlabel = `[v${i}]`
         const alabel = `[a${i}]`
-        if (t === 'dissolve' || t === 'whip') {
-          const d = Math.min(XFADE_SECONDS[t], total * 0.5, di * 0.5)
-          const kind = t === 'whip' ? 'smoothleft' : 'fade'
+        if (isXfade(t)) {
+          const d = Math.min(XFADE_SECONDS[t!], total * 0.5, di * 0.5)
+          const kind = XFADE_KIND[t!] ?? t!
           chains.push(`${vcur}[${i}:v]xfade=transition=${kind}:duration=${d.toFixed(3)}:offset=${Math.max(0, total - d).toFixed(3)}${vlabel}`)
           chains.push(`${acur}[${i}:a]acrossfade=d=${d.toFixed(3)}:c1=tri:c2=tri${alabel}`)
           total = total + di - d

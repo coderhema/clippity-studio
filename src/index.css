@@ -50,4 +50,48 @@
     outline: 2px solid var(--color-pollen);
     outline-offset: 3px;
   }
+  /* thin, rounded scrollbars that match the room's soft pills */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(134, 133, 147, 0.45) transparent;
+  }
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+    margin: 4px;
+  }
+  ::-webkit-scrollbar-thumb {
+    border-radius: 999px;
+    background: rgba(134, 133, 147, 0.4);
+    transition: background-color 0.2s ease;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #fc087d;
+  }
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+}
+
+@layer components {
+  .clippity-scroll {
+    scrollbar-gutter: stable;
+    overscroll-behavior: contain;
+    padding-right: 6px;
+  }
+  .clippity-scroll::-webkit-scrollbar {
+    width: 8px;
+  }
+  .clippity-scroll::-webkit-scrollbar-thumb {
+    background: rgba(134, 133, 147, 0.32);
+    border: 2px solid transparent;
+    background-clip: padding-box;
+  }
+  .clippity-scroll::-webkit-scrollbar-thumb:hover {
+    background: #fc087d;
+    background-clip: padding-box;
+  }
 }

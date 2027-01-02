@@ -29,6 +29,10 @@ type Job = {
   /** One line per rendered scene, e.g. "Clip 2 · 0:02–0:05 · VHS · 0.5× speed". */
   segments?: string[]
   recipes?: string[]
+  /** Giphy GIFs / stickers the agent placed on the edit. */
+  picks?: { term: string; id: string; title: string; kind: 'gif' | 'sticker' }[]
+  /** Overlay phrases the agent asked for but could not find. */
+  missingGifs?: string[]
   shareUrl?: string
   /** Id of the stored edit in Box, played back through the agent's /box route. */
   boxFileId?: string
@@ -254,14 +258,136 @@ const VIDEO_EXT = /\.(mp4|m4v|mov|webm|mkv|avi|ogv|3gp)$/i
 const isVideoFile = (file: File) => file.type.startsWith('video/') || VIDEO_EXT.test(file.name)
 
 /** A clip in the edit, in the order the agent receives it. */
-type Clip = { id: number; kind: 'file' | 'youtube'; value: string; name: string; file?: File }
+type Clip = { id: number; kind: 'file' | 'youtube' | 'link'; value: string; name: string; file?: File; duration?: number }
+
+/** A timestamp suggestion shown while the caret sits on something like "0:52". */
+type TimeOption = { key: string; label: string; detail: string; insert: string; from: number; to: number; tone?: 'pick' | 'muted' }
+
+/** Where the caret is in the text box, plus which clip the preview is on. */
+type Caret = { text: string; start: number; end: number; duration: number; minutes: number; hasClip: boolean }
+
+/** The timestamp being typed right under the caret, if any. */
+function detectClock(caret: Caret): { from: number; to: number; token: string } | null {
+  const before = caret.text.slice(0, caret.start)
+  let m = /(^|[^\w:])(\d{1,2}:\d{2}(?::\d{2})?)$/.exec(before)
+  if (m) return { from: caret.start - m[2].length, to: caret.start, token: m[2] }
+  // still typing the seconds: "0:", "0:5", "1:0"
+  m = /(^|[^\w:])(\d{1,2}:)$/.exec(before)
+  if (m) return { from: caret.start - m[2].length, to: caret.start, token: m[2] }
+  m = /(^|[^\w:])(\d{1,2}:\d)$/.exec(before)
+  if (m) return { from: caret.start - m[2].length, to: caret.start, token: m[2] }
+  // a bare minute typed in the box, as long as the sentence already says what to do with it
+  m = /(^|\s)(\d{1,2})$/.exec(before)
+  if (m && /\b(from|at|to|until|through|between|cut|trim|keep|start|starts|starting|after|before|out|drop|remove)\b/i.test(before)) {
+    return { from: caret.start - m[2].length, to: caret.start, token: m[2] }
+  }
+  return null
+}
+
+function clockSeconds(token: string): number | null {
+  const parts = token.split(':')
+  if (parts.some((p) => p === '')) return null
+  let total = 0
+  for (const part of parts) total = total * 60 + Number(part)
+  return Number.isFinite(total) ? total : null
+}
+
+function clockLabel(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds))
+  const m = Math.floor(s / 60)
+  return `${m}:${String(s % 60).padStart(2, '0')}`
+}
+
+/** Sensible cuts around what was typed, from the length of the clip being previewed. */
+function buildTimeOptions(caret: Caret, token: string): TimeOption[] {
+  const from = caret.start - token.length
+  const to = caret.start
+  const typed = clockSeconds(token)
+  const complete = token.split(':').length === 2 && token.split(':')[1].length === 2
+  if (typed === null) {
+    // "0:" or "0:5" — offer to finish the stamp
+    const list: TimeOption[] = []
+    const minute = Number(token.split(':')[0]) || 0
+    for (const sec of [0, 5, 10, 12, 15, 20, 30, 40, 45, 50, 52]) {
+      if (token.endsWith(':') ? sec > 0 : true) {
+        const t = minute * 60 + sec
+        list.push({ key: `fill-${t}`, label: `${minute}:${String(sec).padStart(2, '0')}`, detail: sec === 0 ? 'start of the minute' : 'complete the stamp', insert: `${minute}:${String(sec).padStart(2, '0')}`, from, to })
+      }
+    }
+    if (token.endsWith(':') && caret.duration > 0) {
+      const t = minute * 60
+      list.unshift({ key: 'span', label: `${minute}:00 → ${clockLabel(Math.min(t + 5, caret.duration))}`, detail: '5s from here', insert: `${minute}:00 to ${clockLabel(Math.min(t + 5, caret.duration))}`, from, to })
+    }
+    return list.slice(0, 7)
+  }
+  const t = typed
+  const out: TimeOption[] = []
+  const at = (ins: string, label: string, detail: string) => out.push({ key: `ins-${out.length}`, label, detail, insert: ins, from, to })
+  if (complete) {
+    at(token, token, 'use this time', )
+  } else {
+    at(clockLabel(t), clockLabel(t), 'use this time')
+  }
+  const dur = caret.duration
+  if (dur > 0) {
+    const clamped = Math.max(0, Math.min(t, dur - 1))
+    at(`${clockLabel(clamped)} to ${clockLabel(Math.min(clamped + 5, dur))}`, `${clockLabel(clamped)} → ${clockLabel(Math.min(clamped + 5, dur))}`, 'cut 5s')
+    at(`${clockLabel(clamped)} to ${clockLabel(Math.min(clamped + 10, dur))}`, `${clockLabel(clamped)} → ${clockLabel(Math.min(clamped + 10, dur))}`, 'cut 10s')
+    at(`${clockLabel(clamped)} to ${clockLabel(Math.min(clamped + 3, dur))}`, `${clockLabel(clamped)} → ${clockLabel(Math.min(clamped + 3, dur))}`, 'quick 3s cut')
+    const end = Math.min(Math.max(10, clamped + 8), Math.max(dur, clamped + 8))
+    at(`${clockLabel(clamped)} to ${clockLabel(end)}`, `${clockLabel(clamped)} → ${clockLabel(end)}`, 'cut 8s')
+  }
+  if (t > 4) {
+    if (dur > 0 && t >= dur) {
+      // beyond the clip: be honest rather than clip to nothing
+      out.unshift({ key: 'past', label: `${clockLabel(t)} is past the end`, detail: `clip is ${clockLabel(dur)} long`, insert: clockLabel(Math.max(0, dur - 3)), from, to, tone: 'muted' })
+    } else {
+      at(`${clockLabel(t)} to ${clockLabel(dur > 0 ? dur : t + 8)}`, `${clockLabel(t)} → end`, dur > 0 ? 'cut to the end' : 'cut 8s to the end')
+    }
+  }
+  return out.slice(0, 8)
+}
 
 type MentionOption = { key: string; group: 'Clips' | 'Effects'; insert: string; label: string; detail: string }
 
-const EFFECT_OPTIONS: { slug: string; name: string }[] = [
-  ...STYLES.map((s) => ({ slug: s.slug, name: s.name })),
-  { slug: 'punch-in', name: 'Punch in' },
-  { slug: 'shake', name: 'Shake' },
+const TRANSITION_OPTIONS: [string, string][] = [
+  ['dissolve', 'Dissolve'],
+  ['whip', 'Whip pan'],
+  ['flash', 'Flash'],
+  ['fade', 'Fade'],
+  ['slideleft', 'Slide left'],
+  ['slideright', 'Slide right'],
+  ['slideup', 'Slide up'],
+  ['slidedown', 'Slide down'],
+  ['smoothleft', 'Glide left'],
+  ['smoothright', 'Glide right'],
+  ['circleopen', 'Circle open'],
+  ['circleclose', 'Circle close'],
+  ['radial', 'Radial'],
+  ['pixelize', 'Pixelize'],
+  ['zoomin', 'Zoom in'],
+  ['hblur', 'Motion blur'],
+  ['squeezeh', 'Squeeze horizontal'],
+  ['squeezev', 'Squeeze vertical'],
+  ['diagtl', 'Diagonal wipe'],
+  ['hlwind', 'Window blinds'],
+  ['coverleft', 'Cover left'],
+  ['revealright', 'Reveal right'],
+  ['wipeleft', 'Wipe left'],
+  ['wiperight', 'Wipe right'],
+  ['wipeup', 'Wipe up'],
+  ['wipedown', 'Wipe down'],
+  ['fadeblack', 'Fade to black'],
+  ['fadewhite', 'Fade to white'],
+]
+
+const TRANSITION_NAMES = new Map(TRANSITION_OPTIONS)
+
+const EFFECT_OPTIONS: { slug: string; name: string; kind: 'effect' | 'transition' }[] = [
+  ...STYLES.map((s) => ({ slug: s.slug, name: s.name, kind: 'effect' as const })),
+  { slug: 'punch-in', name: 'Punch in', kind: 'effect' as const },
+  { slug: 'shake', name: 'Shake', kind: 'effect' as const },
+  ...TRANSITION_OPTIONS.map(([slug, name]) => ({ slug, name: `${name} transition`, kind: 'transition' as const })),
 ]
 
 function buildMentionOptions(clips: Clip[], rawQuery: string): MentionOption[] {
@@ -278,7 +404,7 @@ function buildMentionOptions(clips: Clip[], rawQuery: string): MentionOption[] {
     group: 'Effects',
     insert: effect.slug,
     label: effect.name,
-    detail: 'effect',
+    detail: effect.kind === 'transition' ? 'transition' : 'effect',
   }))
   const all = [...clipOptions, ...effectOptions]
   if (!query) return all.slice(0, 8)
@@ -304,7 +430,7 @@ function splitReference(prompt: string): { instruction: string; reference?: stri
 }
 
 const CUT_INTENT =
-  /\b(cut|cuts|cutting|trim|trims|trimming|clip|clips|clipping|keep|keeps|remove|removes|drop|skip|take|only|last|first|montage|supercut|highlight|highlights|reel|trailer|edit|edits|editing|b-?roll|jump[- ]?cuts?|slow[- ]?mo|slow[- ]?motion|speed|speeds|faster|reverse|rewind|loop|transition|transitions|dissolve|whip|flash|fade|shake|shaky|jitter|handheld|punch[- ]?in|zoom|snap zoom|vhs|fisheye|kaleido\w*|glitch|slit[- ]?scan|wiggle\w*|morph\w*|trippy|trip|void|monochrome|black and white|grayscale|grey?s?cale|noir|aspect[- ]?ratio|letterbox|combine|join|together|merge|both|all clips|use all|match the (cuts|edit|pacing|rhythm)|same (cuts|edit|pacing|rhythm)|b-rolls|re-?order|reorder|punched? in)\b/i
+  /\b(cut|cuts|cutting|trim|trims|trimming|clip|clips|clipping|keep|keeps|remove|removes|drop|skip|take|only|last|first|montage|supercut|highlight|highlights|reel|trailer|edit|edits|editing|b-?roll|b-rolls|jump[- ]?cuts?|slow[- ]?mo|slow[- ]?motion|speed|speeds|faster|reverse|reversed|rewind|loop|transition|transitions|dissolve|whip|wipe|wipes|flash|fade|fades|iris|radial|circle ?open|circle ?close|slide|slides|squeeze|blinds|diagonal|cover|reveal|smooth ?left|smooth ?right|shake|shaky|jitter|handheld|punch[- ]?in|zoom|snap zoom|ken burns|slow zoom|push[- ]?in|dolly|spin|spinning|rotate|rotation|swirl|vhs|fisheye|kaleido\w*|glitch\w*|slit[- ]?scan|wiggle\w*|morph\w*|trippy|trip|void|monochrome|black and white|grayscale|grey?s?cale|noir|sepia|vintage|film grain|film look|super ?8|8 ?mm|golden hour|warm|sunset|dream\w*|glow|hazy|night[- ]?vision|thermal|infrared|heat|pixel\w*|8[- ]?bit|mosaic|sketch|pencil|comic|cartoon|line ?art|drawing|neon|cyberpunk|gif|gifs|giphy|sticker|stickers|meme|emoji|overlay|aspect[- ]?ratio|letterbox|combine|join|together|merge|both|all clips|use all|match the (cuts|edit|pacing|rhythm)|same (cuts|edit|pacing|rhythm)|re-?order|reorder|punched? in)\b/i
 
 const CLOCK = /\b\d{1,2}:\d{2}\b/
 
@@ -321,13 +447,21 @@ function effectLabel(slug?: string): string | null {
   return slug
 }
 
+function transitionLabel(kind?: string): string | null {
+  if (!kind || kind === 'cut') return null
+  return TRANSITION_NAMES.get(kind) ?? kind
+}
+
+
 function describeSegment(segment: CutSegment): string {
   const parts = [`Clip ${segment.source + 1}`, `${formatTime(segment.start)}–${formatTime(segment.end)}`]
   const effect = effectLabel(segment.effect)
   if (effect) parts.push(effect)
   if (segment.speed != null && segment.speed !== 1) parts.push(`${segment.speed}× speed`)
   if (segment.reverse) parts.push('reversed')
-  if (segment.transition && segment.transition !== 'cut') parts.push(`${segment.transition} transition`)
+  const transition = transitionLabel(segment.transition)
+  if (transition) parts.push(transition)
+  if (segment.overlay) parts.push(`${segment.overlayKind === 'sticker' ? 'sticker' : 'GIF'}: ${segment.overlay}`)
   return parts.join(' · ')
 }
 
@@ -362,17 +496,45 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
   const stepsList = useRef<HTMLOListElement>(null)
   // the "@..." the caret currently sits in, if any
   const [mention, setMention] = useState<{ start: number; query: string; index: number } | null>(null)
+  // a time being typed, e.g. "0:52", and the timestamp card shown for it
+  const [clock, setClock] = useState<{ from: number; to: number; token: string; duration: number; hasClip: boolean; index: number } | null>(null)
+  // a file is hovering over the stage
+  const [dragging, setDragging] = useState(false)
+  const dragDepth = useRef(0)
 
   const accent = style ? ACCENTS[style.slug] : BLUE
   const active = clips.find((clip) => clip.id === activeId) ?? null
-  const source: Source | null = active ? { kind: active.kind, value: active.value, key: active.id } : null
+  const source: Source | null = active && active.kind !== 'link' ? { kind: active.kind, value: active.value, key: active.id } : null
   // the File behind the active preview, so it can be uploaded for rendering/restyling
   const localFile = active?.file ?? null
   // a pasted direct link that isn't uploaded and isn't YouTube
   const directUrl = active && active.kind === 'file' && !active.file && /^https?:\/\//i.test(active.value) ? active.value : ''
   const busy = job?.status === 'rendering' || job?.status === 'transferring' || cuttingNow
   const options = buildMentionOptions(clips, mention?.query ?? '')
+  const timeOptions = clock ? buildTimeOptions({ text, start: clock.to, end: clock.to, duration: clock.duration, minutes: 0, hasClip: clock.hasClip }, clock.token) : []
+  const suggestionCount = mention && options.length > 0 ? options.length : clock && timeOptions.length > 0 ? timeOptions.length : 0
+  const suggestionIndex = mention ? Math.min(mention.index, Math.max(0, options.length - 1)) : clock ? Math.min(clock.index, Math.max(0, timeOptions.length - 1)) : 0
   const cutFailed = !cuttingNow && job?.kind === 'cut' && job.status === 'error'
+
+  // times typed in the box (complete stamps and the one being typed) shown as pins on the track
+  const markers = React.useMemo(() => {
+    const list: { time: number; label: string }[] = []
+    const seen = new Set<number>()
+    const scan = /(?<![\w:])(\d{1,2}:\d{2}(?::\d{2})?)(?![\w:])/g
+    let m: RegExpExecArray | null
+    while ((m = scan.exec(text))) {
+      const seconds = clockSeconds(m[1])
+      if (seconds !== null && !seen.has(seconds)) {
+        seen.add(seconds)
+        list.push({ time: seconds, label: clockLabel(seconds) })
+      }
+    }
+    if (clock) {
+      const seconds = clockSeconds(clock.token)
+      if (seconds !== null && !seen.has(seconds)) list.push({ time: seconds, label: clockLabel(seconds) })
+    }
+    return list
+  }, [text, clock])
 
   // previews stay in the browser until you render or restyle the clip
   const clearResult = () => {
@@ -398,12 +560,26 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
   const addFiles = (files: File[]) => {
     const videos = files.filter(isVideoFile)
     if (videos.length === 0) {
-      if (files.length) setNote("That file isn't a video.")
+      if (files.length) setNote(files.length > 1 ? "Those files aren't videos." : "That file isn't a video.")
       return
     }
-    const room = MAX_CLIPS - clips.length
-    if (room <= 0) return setNote(`Up to ${MAX_CLIPS} clips can be edited at once.`)
-    const take = videos.slice(0, room)
+    const current = clipsRef.current
+    const seen = new Set(current.filter((clip) => clip.file).map((clip) => `${clip.file!.name}:${clip.file!.size}`))
+    const fresh: File[] = []
+    let dupes = 0
+    for (const video of videos) {
+      const key = `${video.name}:${video.size}`
+      if (seen.has(key)) {
+        dupes += 1
+        continue
+      }
+      seen.add(key)
+      fresh.push(video)
+    }
+    const room = MAX_CLIPS - current.length
+    if (fresh.length === 0) return setNote(dupes === 1 ? 'That clip is already in the edit.' : `Those ${dupes} clips are already in the edit.`)
+    if (room <= 0) return setNote(`Up to ${MAX_CLIPS} clips can be edited at once. Remove one to add more.`)
+    const take = fresh.slice(0, room)
     const added: Clip[] = take.map((file) => ({
       id: ++clipSeq.current,
       kind: 'file',
@@ -411,11 +587,28 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
       name: file.name,
       file,
     }))
+    const notes: string[] = []
+    if (added.length === 1) notes.push(`Added ${added[0].name}`)
+    else notes.push(`Added ${added.length} clips`)
+    if (dupes) notes.push(`${dupes} duplicate${dupes === 1 ? '' : 's'} skipped`)
+    if (fresh.length > take.length) notes.push(`only ${MAX_CLIPS} fit at once`)
     clearResult()
-    setNote(videos.length > room ? `Up to ${MAX_CLIPS} clips can be edited at once.` : '')
+    setNote(notes.join(' · '))
     setState(EMPTY)
     setClips((prev) => [...prev, ...added])
     setActiveId(added[added.length - 1].id)
+  }
+
+  const moveClip = (id: number, toIndex: number) => {
+    setClips((prev) => {
+      const from = prev.findIndex((clip) => clip.id === id)
+      if (from < 0 || toIndex < 0 || toIndex >= prev.length || from === toIndex) return prev
+      const next = [...prev]
+      const [moved] = next.splice(from, 1)
+      next.splice(toIndex, 0, moved)
+      return next
+    })
+    clearResult()
   }
 
   const addLink = (link: Omit<Source, 'key'>) => {
@@ -485,35 +678,75 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
     if (el) el.scrollTop = el.scrollHeight
   }, [steps])
 
+  // remember each clip's length so the chips can show it
+  useEffect(() => {
+    if (!state.ready || !(state.duration > 0) || activeId === null) return
+    const d = Math.round(state.duration * 10) / 10
+    setClips((prev) => (prev.some((clip) => clip.id === activeId && clip.duration === d) ? prev : prev.map((clip) => (clip.id === activeId ? { ...clip, duration: d } : clip))))
+  }, [state.ready, state.duration, activeId])
+
   // --- @mentions ------------------------------------------------------------
 
   const detectMention = (el: HTMLTextAreaElement) => {
     const caret = el.selectionStart ?? el.value.length
     const before = el.value.slice(0, caret)
     const match = /(^|\s)@([\w-]*)$/.exec(before)
-    if (!match) {
-      setMention(null)
+    if (match) {
+      const query = match[2]
+      const start = caret - query.length - 1
+      setClock(null)
+      setMention((current) => (current && current.start === start && current.query === query ? current : { start, query, index: 0 }))
       return
     }
-    const query = match[2]
-    const start = caret - query.length - 1
-    setMention((current) => (current && current.start === start && current.query === query ? current : { start, query, index: 0 }))
+    setMention(null)
+    if (el.selectionStart !== el.selectionEnd) {
+      setClock(null)
+      return
+    }
+    const hit = detectClock({
+      text: el.value,
+      start: caret,
+      end: caret,
+      duration: state.duration || active?.duration || 0,
+      minutes: 0,
+      hasClip: clips.length > 0,
+    })
+    if (!hit) {
+      setClock(null)
+      return
+    }
+    const duration = state.duration || active?.duration || 0
+    setClock((current) =>
+      current && current.from === hit.from && current.to === hit.to && current.token === hit.token && current.duration === duration
+        ? current
+        : { from: hit.from, to: hit.to, token: hit.token, duration, hasClip: clips.length > 0, index: 0 },
+    )
   }
 
-  const pickMention = (option: MentionOption) => {
-    if (!mention) return
+  const applySuggestion = (from: number, insert: string) => {
     const el = inputRef.current
-    const end = el?.selectionStart ?? text.length
-    const next = `${text.slice(0, mention.start)}@${option.insert} ${text.slice(end)}`
-    const pos = mention.start + 1 + option.insert.length + 1
+    const end = el?.selectionStart ?? clock?.to ?? text.length
+    const next = `${text.slice(0, from)}${insert} ${text.slice(end)}`
+    const pos = from + insert.length + 1
     setText(next)
-    setMention(null)
+    setClock(null)
     requestAnimationFrame(() => {
       const field = inputRef.current
       if (!field) return
       field.focus()
       field.setSelectionRange(pos, pos)
     })
+  }
+
+  const pickTime = (option: TimeOption) => {
+    if (!clock || option.tone === 'muted') return
+    applySuggestion(clock.from, option.insert)
+  }
+
+  const pickMention = (option: MentionOption) => {
+    if (!mention) return
+    applySuggestion(mention.start, `@${option.insert}`)
+    setMention(null)
   }
 
   const onInputChange = (event: React.ChangeEvent<HTMLTextAreaElement>) => {
@@ -528,6 +761,25 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
   }
 
   const onInputKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (clock && timeOptions.length > 0) {
+      const total = timeOptions.length
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault()
+        const delta = event.key === 'ArrowDown' ? 1 : -1
+        setClock((c) => (c ? { ...c, index: (Math.min(c.index, total - 1) + delta + total) % total } : c))
+        return
+      }
+      if (event.key === 'Enter' || event.key === 'Tab') {
+        event.preventDefault()
+        pickTime(timeOptions[Math.min(clock.index, total - 1)])
+        return
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setClock(null)
+        return
+      }
+    }
     if (!mention || options.length === 0) return
     const total = options.length
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -543,7 +795,10 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
     }
   }
 
-  const onInputBlur = () => setMention(null)
+  const onInputBlur = () => {
+    setMention(null)
+    setClock(null)
+  }
 
   // --- render / restyle ------------------------------------------------------
 
@@ -651,6 +906,8 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
         download: 'clippity-cut.mp4',
         segments: result.segments.map(describeSegment),
         recipes: result.recipes?.slice(0, 4).map((recipe) => recipe.name),
+        picks: result.picks?.map(({ term, id, title, kind }) => ({ term, id, title, kind })),
+        missingGifs: Array.from(new Set(result.segments.filter((segment) => segment.overlay && !result.picks?.some((pick) => pick.term.toLowerCase() === segment.overlay!.toLowerCase())).map((segment) => segment.overlay!))),
         shareUrl: result.shareUrl ?? result.boxUrl,
         boxFileId: result.boxFileId,
         boxError: result.boxError,
@@ -675,6 +932,7 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
   const handleClip = () => {
     const trimmed = text.trim()
     setMention(null)
+    setClock(null)
     setAgent(null)
     if (!trimmed) {
       if (clips.length === 0) setNote('Upload a clip or paste a video link first.')
@@ -701,6 +959,7 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
     const link = words.length === 1 ? parseLink(words[0]) : null
     setNote('')
     setMention(null)
+    setClock(null)
     if (link) {
       setAgent(null)
       addLink(link)
@@ -754,7 +1013,7 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
         </li>,
       )
     }
-    const on = i === Math.min(mention?.index ?? 0, options.length - 1)
+    const on = i === suggestionIndex
     mentionRows.push(
       <li key={option.key} role="presentation">
         <button
@@ -776,6 +1035,50 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
           <span className="truncate text-[11px] font-medium opacity-60">{option.detail}</span>
         </button>
       </li>,
+    )
+  })
+
+  // timestamp card rows: what the typed time can become
+  const timeRows: React.ReactNode[] = timeOptions.map((option, i) => {
+    const on = i === suggestionIndex
+    return (
+      <li key={option.key} role="presentation">
+        <button
+          type="button"
+          role="option"
+          aria-selected={on}
+          aria-disabled={option.tone === 'muted'}
+          tabIndex={-1}
+          onMouseDown={(event) => {
+            event.preventDefault()
+            pickTime(option)
+          }}
+          onMouseEnter={() => setClock((c) => (c ? { ...c, index: i } : c))}
+          className={cn(
+            'flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-[13px] font-semibold',
+            option.tone === 'muted'
+              ? 'cursor-default text-[#F2552C]'
+              : on
+                ? 'bg-black text-white dark:bg-white dark:text-black'
+                : 'text-black dark:text-white',
+          )}
+        >
+          <span className="flex shrink-0 items-center gap-2 tabular-nums">
+            {option.label.includes('→') ? (
+              <svg viewBox="0 0 24 24" className="size-3.5 shrink-0 opacity-70" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d={option.tone === 'muted' ? 'M12 8v5M12 16.5v.5' : 'M4 12h15M13 6l6 6-6 6'} />
+              </svg>
+            ) : (
+              <svg viewBox="0 0 24 24" className="size-3.5 shrink-0 opacity-70" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="8.5" />
+                <path d="M12 7.5V12l3 2" />
+              </svg>
+            )}
+            {option.label}
+          </span>
+          <span className="shrink-0 text-[11px] font-medium opacity-60">{option.detail}</span>
+        </button>
+      </li>
     )
   })
 
@@ -807,12 +1110,31 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
           </motion.div>
           <motion.div
             ref={stage}
-            onDragOver={(e) => e.preventDefault()}
+            onDragEnter={(e) => {
+              e.preventDefault()
+              if (!e.dataTransfer.types.includes('Files')) return
+              dragDepth.current += 1
+              setDragging(true)
+            }}
+            onDragOver={(e) => {
+              e.preventDefault()
+              e.dataTransfer.dropEffect = 'copy'
+            }}
+            onDragLeave={(e) => {
+              e.preventDefault()
+              dragDepth.current = Math.max(0, dragDepth.current - 1)
+              if (dragDepth.current === 0) setDragging(false)
+            }}
             onDrop={(e) => {
               e.preventDefault()
+              dragDepth.current = 0
+              setDragging(false)
               addFiles(Array.from(e.dataTransfer.files))
             }}
-            className="relative aspect-video overflow-hidden rounded-[32px] border border-black/[0.08] bg-[#F4F4F9] dark:border-white/10 dark:bg-[#0f0f0f]"
+            className={cn(
+              'relative aspect-video overflow-hidden rounded-[32px] border bg-[#F4F4F9] transition-colors dark:bg-[#0f0f0f]',
+              dragging ? 'border-[#FC087D]/60 ring-2 ring-[#FC087D]/30' : 'border-black/[0.08] dark:border-white/10',
+            )}
           >
             {shown ? (
               <motion.div key="result" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.35 }} className="h-full w-full bg-black">
@@ -870,43 +1192,139 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
                 </motion.div>
               )}
             </AnimatePresence>
+            <AnimatePresence>
+              {dragging && (
+                <motion.div
+                  key="drop"
+                  initial={{ opacity: 0, backdropFilter: 'blur(0px)' }}
+                  animate={{ opacity: 1, backdropFilter: 'blur(8px)' }}
+                  exit={{ opacity: 0, backdropFilter: 'blur(0px)' }}
+                  transition={{ duration: 0.18 }}
+                  className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-white/55 dark:bg-black/55"
+                >
+                  <motion.div
+                    animate={{ y: [0, -6, 0] }}
+                    transition={{ duration: 1.6, repeat: Infinity, ease: 'easeInOut' }}
+                    className="grid size-16 place-items-center rounded-[22px] bg-[#FC087D] text-white shadow-[0_18px_40px_-14px_#FC087D]"
+                  >
+                    <svg viewBox="0 0 24 24" className="size-7" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M12 16V4M7 9l5-5 5 5M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+                    </svg>
+                  </motion.div>
+                  <p className="text-[15px] font-semibold text-black dark:text-white">
+                    {clips.length >= MAX_CLIPS ? `${MAX_CLIPS} clips is the limit` : clips.length > 0 ? 'Drop to add to the edit' : 'Drop to start an edit'}
+                  </p>
+                  <p className="text-[12px] font-medium text-[#868593]">
+                    {clips.length > 0 ? `${clips.length} of ${MAX_CLIPS} clips in the edit · MP4, MOV, WebM` : 'MP4, MOV or WebM · several at once is fine'}
+                  </p>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </motion.div>
         </div>
 
         {/* the clips in this edit, in the order the agent receives them */}
         {clips.length > 0 && (
-          <div className="flex flex-wrap items-center justify-center gap-1.5" role="group" aria-label="Clips in this edit">
-            {clips.map((clip, i) => {
-              const on = clip.id === activeId
-              return (
-                <div
-                  key={clip.id}
-                  className={cn(
-                    'flex max-w-full items-center rounded-full text-xs font-semibold transition-colors',
-                    on ? 'bg-black text-white dark:bg-white dark:text-black' : 'bg-[#F4F4F9] text-black/70 hover:text-black dark:bg-[#1C1C1C] dark:text-white/70 dark:hover:text-white',
-                  )}
+          <div className="flex flex-col items-center gap-2">
+            <div className="flex flex-wrap items-center justify-center gap-1.5" role="group" aria-label="Clips in this edit">
+              <AnimatePresence initial={false}>
+                {clips.map((clip, i) => {
+                  const on = clip.id === activeId
+                  return (
+                    <motion.div
+                      key={clip.id}
+                      layout
+                      initial={{ opacity: 0, scale: 0.82, y: 8 }}
+                      animate={{ opacity: 1, scale: 1, y: 0 }}
+                      exit={{ opacity: 0, scale: 0.82, transition: TAP }}
+                      transition={SWAP}
+                      className={cn(
+                        'flex max-w-full items-center rounded-full text-xs font-semibold transition-colors',
+                        on
+                          ? 'bg-black text-white shadow-[0_10px_26px_-14px_rgba(0,0,0,0.6)] dark:bg-white dark:text-black dark:shadow-[0_10px_26px_-14px_rgba(255,255,255,0.45)]'
+                          : 'bg-[#F4F4F9] text-black/70 hover:text-black dark:bg-[#1C1C1C] dark:text-white/70 dark:hover:text-white',
+                      )}
+                    >
+                      {on && clips.length > 1 && (
+                        <button
+                          type="button"
+                          disabled={i === 0}
+                          onClick={() => moveClip(clip.id, i - 1)}
+                          aria-label={`Move clip ${i + 1} earlier`}
+                          title="Move earlier in the edit"
+                          className="ml-1 grid size-5 shrink-0 cursor-pointer place-items-center rounded-full transition-colors hover:bg-black/15 disabled:cursor-default disabled:opacity-25 dark:hover:bg-white/15"
+                        >
+                          <svg viewBox="0 0 24 24" className="size-3" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="m14.5 6-6 6 6 6" />
+                          </svg>
+                        </button>
+                      )}
+                      <button type="button" onClick={() => selectClip(clip.id)} aria-pressed={on} title={`Preview ${clip.name}`} className={cn('flex min-w-0 cursor-pointer items-center gap-1.5 rounded-full py-1.5 pr-1', on && clips.length > 1 ? 'pl-1' : 'pl-3')}>
+                        <span
+                          className={cn(
+                            'grid size-4 shrink-0 place-items-center rounded-full text-[10px] font-bold tabular-nums',
+                            on ? 'bg-[#FC087D] text-white' : 'bg-black/[0.06] dark:bg-white/10',
+                          )}
+                        >
+                          {i + 1}
+                        </span>
+                        <span className="max-w-[130px] truncate">{clip.name}</span>
+                        {clip.duration && clip.duration > 0 && <span className="shrink-0 text-[10px] font-medium tabular-nums opacity-50">{formatTime(clip.duration)}</span>}
+                      </button>
+                      {on && clips.length > 1 && (
+                        <button
+                          type="button"
+                          disabled={i === clips.length - 1}
+                          onClick={() => moveClip(clip.id, i + 1)}
+                          aria-label={`Move clip ${i + 1} later`}
+                          title="Move later in the edit"
+                          className="grid size-5 shrink-0 cursor-pointer place-items-center rounded-full transition-colors hover:bg-black/15 disabled:cursor-default disabled:opacity-25 dark:hover:bg-white/15"
+                        >
+                          <svg viewBox="0 0 24 24" className="size-3" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="m9.5 6 6 6-6 6" />
+                          </svg>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => removeClip(clip.id)}
+                        aria-label={`Remove clip ${i + 1}`}
+                        title={`Remove clip ${i + 1}`}
+                        className={cn(
+                          'mr-1 grid size-5 shrink-0 cursor-pointer place-items-center rounded-full transition-colors',
+                          on ? 'hover:bg-black/15 dark:hover:bg-white/15' : 'hover:bg-black/[0.08] dark:hover:bg-white/10',
+                        )}
+                      >
+                        <svg viewBox="0 0 24 24" className="size-3" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" aria-hidden="true">
+                          <path d="M6 6l12 12M18 6 6 18" />
+                        </svg>
+                      </button>
+                    </motion.div>
+                  )
+                })}
+              </AnimatePresence>
+              {clips.length < MAX_CLIPS && (
+                <motion.button
+                  layout
+                  type="button"
+                  onClick={() => picker.current?.click()}
+                  whileTap={{ scale: 0.9 }}
+                  transition={TAP}
+                  aria-label="Add another clip"
+                  title="Add more clips"
+                  className="grid size-7 cursor-pointer place-items-center rounded-full border border-dashed border-black/20 text-[#868593] transition-colors hover:border-[#FC087D] hover:text-[#FC087D] dark:border-white/25 dark:hover:border-[#FC087D]"
                 >
-                  <button type="button" onClick={() => selectClip(clip.id)} aria-pressed={on} title={`Preview ${clip.name}`} className="flex min-w-0 cursor-pointer items-center gap-1.5 rounded-full py-1.5 pr-1 pl-3">
-                    <span className={cn('grid size-4 shrink-0 place-items-center rounded-full text-[10px] font-bold', on ? 'bg-white/20 dark:bg-black/10' : 'bg-black/[0.06] dark:bg-white/10')}>{i + 1}</span>
-                    <span className="max-w-[130px] truncate">{clip.name}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => removeClip(clip.id)}
-                    aria-label={`Remove clip ${i + 1}`}
-                    title={`Remove clip ${i + 1}`}
-                    className={cn(
-                      'mr-1 grid size-5 shrink-0 cursor-pointer place-items-center rounded-full transition-colors',
-                      on ? 'hover:bg-white/20 dark:hover:bg-black/10' : 'hover:bg-black/[0.08] dark:hover:bg-white/10',
-                    )}
-                  >
-                    <svg viewBox="0 0 24 24" className="size-3" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" aria-hidden="true">
-                      <path d="M6 6l12 12M18 6 6 18" />
-                    </svg>
-                  </button>
-                </div>
-              )
-            })}
+                  <svg viewBox="0 0 24 24" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" aria-hidden="true">
+                    <path d="M12 5v14M5 12h14" />
+                  </svg>
+                </motion.button>
+              )}
+            </div>
+            {clips.length > 1 && (
+              <p className="text-[11px] font-medium text-[#868593]">
+                {clips.length} of {MAX_CLIPS} clips · the order above is the edit order{activeId === clips[0].id ? '' : ' · tap a clip to preview it'}
+              </p>
+            )}
           </div>
         )}
 
@@ -932,6 +1350,7 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
               controls.current?.seek(time)
               update({ time })
             }}
+            markers={markers}
           />
           <span className="shrink-0 text-xs font-semibold tabular-nums text-[#868593]">{formatTime(state.time)}</span>
           <motion.button
@@ -1028,6 +1447,38 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
                 {job.recipes && job.recipes.length > 0 && (
                   <p className="text-center text-[11px] leading-relaxed text-[#868593]">Style library: {job.recipes.join(', ')}</p>
                 )}
+                {job.picks && job.picks.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-center gap-1.5 pt-0.5">
+                    <span className="text-[11px] font-medium text-[#868593]">Giphy picked</span>
+                    {job.picks.map((pick) => (
+                      <a
+                        key={pick.id}
+                        href={`/gifs/file/${pick.id}?type=gif`}
+                        target="_blank"
+                        rel="noreferrer"
+                        title={pick.title}
+                        className="flex items-center gap-1.5 rounded-full bg-[#FC087D]/[0.08] py-0.5 pr-2.5 pl-0.5 text-[11px] font-semibold text-black/75 transition-colors hover:bg-[#FC087D]/[0.16] dark:text-white/80"
+                      >
+                        <img
+                          src={`/gifs/file/${pick.id}?type=still`}
+                          alt={pick.title}
+                          loading="lazy"
+                          className="size-5 rounded-full bg-black/5 object-cover"
+                          onError={(e) => {
+                            e.currentTarget.style.visibility = 'hidden'
+                          }}
+                        />
+                        {pick.term}
+                        <span className="font-medium text-[#868593]">{pick.kind === 'sticker' ? 'sticker' : 'GIF'}</span>
+                      </a>
+                    ))}
+                  </div>
+                )}
+                {job.missingGifs && job.missingGifs.length > 0 && (
+                  <p className="text-center text-[11px] leading-relaxed text-[#868593]">
+                    No Giphy match for {job.missingGifs.map((term) => `"${term}"`).join(', ')} — those scenes render without it
+                  </p>
+                )}
               </div>
             )}
             <div className="flex flex-wrap items-center justify-center gap-2">
@@ -1073,98 +1524,187 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
         </div>
 
         {/* what the agent is doing, line by line, with a cursor on the live step */}
-        {steps.length > 0 && (
-          <motion.div
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={SWAP}
-            className="rounded-[20px] border border-black/[0.08] bg-white/80 p-3 dark:border-white/10 dark:bg-[#141414]"
-          >
-            <div className="mb-2 flex items-center justify-between gap-2 px-1">
-              <span className="flex items-center gap-2 text-[11px] font-semibold tracking-wide text-[#868593] uppercase">
-                <motion.span
-                  aria-hidden
-                  className={cn('size-1.5 rounded-full', cuttingNow ? 'bg-[#FC087D]' : cutFailed ? 'bg-[#F2552C]' : 'bg-emerald-500')}
-                  animate={cuttingNow ? { opacity: [1, 0.25, 1] } : { opacity: 1 }}
-                  transition={cuttingNow ? { duration: 1, repeat: Infinity, ease: 'easeInOut' } : undefined}
-                />
-                {cuttingNow ? 'Agent at work' : cutFailed ? 'Agent stopped' : 'Agent finished'}
-              </span>
-              {cuttingNow && <span className="text-[11px] font-medium text-[#868593]">Press stop to cancel</span>}
-            </div>
-            <ol ref={stepsList} aria-live="polite" aria-label="Agent steps" className="max-h-48 space-y-1.5 overflow-y-auto px-1">
-              {steps.map((step, i) => {
-                const live = cuttingNow && i === steps.length - 1
-                const dead = cutFailed && i === steps.length - 1
-                return (
-                  <motion.li
-                    key={`${i}-${step.label}`}
-                    initial={{ opacity: 0, y: 4 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={TAP}
-                    className={cn(
-                      'flex items-start gap-2 text-[12px] leading-snug',
-                      live ? 'font-semibold text-black dark:text-white' : dead ? 'font-medium text-[#F2552C]' : 'text-[#868593]',
-                    )}
-                  >
-                    <span className="mt-[1px] grid size-4 shrink-0 place-items-center" aria-hidden>
-                      {live ? (
-                        <motion.svg
-                          viewBox="0 0 24 24"
-                          className="size-4 text-[#FC087D] drop-shadow-[0_2px_6px_rgba(252,8,125,0.45)]"
-                          fill="currentColor"
-                          animate={{ x: [0, 2, 0], y: [0, -2, 0] }}
-                          transition={{ duration: 0.9, repeat: Infinity, ease: 'easeInOut' }}
+        <AnimatePresence initial={false}>
+          {steps.length > 0 && (() => {
+            const sceneStep = [...steps].reverse().find((step) => step.scene !== undefined && step.scenes !== undefined)
+            const sceneDone = sceneStep?.scene ?? 0
+            const sceneTotal = sceneStep?.scenes ?? 0
+            const sceneRatio = sceneTotal > 0 ? Math.min(1, sceneDone / sceneTotal) : 0
+            const done = !cuttingNow && !cutFailed
+            return (
+              <motion.section
+                key="agent-work"
+                aria-label="Agent activity"
+                initial={{ opacity: 0, y: 10, scale: 0.985 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 6, scale: 0.985, transition: { duration: 0.2 } }}
+                transition={SWAP}
+                className="overflow-hidden rounded-[24px] border border-black/[0.06] bg-white/80 shadow-[0_18px_50px_-24px_rgba(0,0,0,0.25)] backdrop-blur-xl dark:border-white/[0.08] dark:bg-[#141414]/85 dark:shadow-[0_18px_50px_-24px_rgba(0,0,0,0.8)]"
+              >
+                <div className="flex items-center justify-between gap-3 px-4 pt-3.5 pb-3">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span className="relative grid size-9 shrink-0 place-items-center rounded-full bg-[#FC087D]/10 dark:bg-[#FC087D]/15">
+                      {cuttingNow ? (
+                        <motion.span
+                          aria-hidden
+                          className="absolute inset-0 rounded-full bg-[#FC087D]/25"
+                          animate={{ scale: [0.9, 1.35, 0.9], opacity: [0.6, 0, 0.6] }}
+                          transition={{ duration: 1.6, repeat: Infinity, ease: 'easeInOut' }}
+                        />
+                      ) : null}
+                      <span className="relative grid size-5 place-items-center">
+                        <FluidOrb size={20} color={cutFailed ? '#F2552C' : done ? '#10B981' : '#FC087D'} />
+                      </span>
+                    </span>
+                    <div className="min-w-0">
+                      <p className="flex items-center gap-2 text-[13px] leading-tight font-semibold text-black dark:text-white">
+                        {cuttingNow ? 'Agent working' : cutFailed ? 'Agent stopped' : 'Agent finished'}
+                        {sceneTotal > 0 && (
+                          <span className="rounded-full bg-black/[0.05] px-2 py-0.5 text-[10px] font-semibold tabular-nums text-[#868593] dark:bg-white/[0.08]">
+                            scene {Math.min(sceneDone, sceneTotal)} / {sceneTotal}
+                          </span>
+                        )}
+                      </p>
+                      <p className="mt-0.5 truncate text-[11px] font-medium text-[#868593]">
+                        {cuttingNow
+                          ? steps[steps.length - 1]?.label ?? 'Thinking'
+                          : cutFailed
+                            ? 'Something went wrong along the way'
+                            : `${steps.length} step${steps.length === 1 ? '' : 's'} done${job?.detail && job.kind === 'cut' ? ` · ${job.detail}` : ''}`}
+                      </p>
+                    </div>
+                  </div>
+                  {cuttingNow && (
+                    <span className="flex shrink-0 items-center gap-1.5 rounded-full bg-black/[0.04] px-2.5 py-1 text-[11px] font-medium text-[#868593] dark:bg-white/[0.06]">
+                      <motion.span
+                        aria-hidden
+                        className="size-1.5 rounded-full bg-[#FC087D]"
+                        animate={{ opacity: [1, 0.25, 1] }}
+                        transition={{ duration: 1, repeat: Infinity, ease: 'easeInOut' }}
+                      />
+                      Press stop to cancel
+                    </span>
+                  )}
+                </div>
+                {sceneTotal > 0 && (
+                  <div className="h-[3px] w-full bg-black/[0.05] dark:bg-white/[0.06]" role="progressbar" aria-label="Scenes rendered" aria-valuemin={0} aria-valuemax={sceneTotal} aria-valuenow={Math.min(sceneDone, sceneTotal)}>
+                    <motion.div
+                      className={cn('h-full rounded-full', cutFailed ? 'bg-[#F2552C]' : 'bg-[#FC087D]')}
+                      initial={false}
+                      animate={{ width: `${Math.max(sceneRatio * 100, sceneDone > 0 ? 4 : 0)}%` }}
+                      transition={{ duration: 0.4, ease: [0.32, 0.72, 0, 1] }}
+                    />
+                  </div>
+                )}
+                <ol ref={stepsList} aria-live="polite" aria-label="Agent steps" className="clippity-scroll max-h-52 space-y-0.5 overflow-y-auto px-2 pt-2 pb-2.5">
+                  {steps.map((step, i) => {
+                    const live = cuttingNow && i === steps.length - 1
+                    const dead = cutFailed && i === steps.length - 1
+                    const last = i === steps.length - 1
+                    const badges: string[] = []
+                    if (step.recipes) badges.push(`${step.recipes} recipe${step.recipes === 1 ? '' : 's'}`)
+                    if (step.source) badges.push(step.source === 'model' ? 'editor model' : step.source === 'reference' ? 'from reference' : 'from your words')
+                    if (step.gif) badges.push('Giphy')
+                    if (step.overlay && !step.gif && !step.missing) badges.push('overlay')
+                    if (step.missing) badges.push('missed')
+                    return (
+                      <motion.li
+                        key={`${i}-${step.label}`}
+                        initial={{ opacity: 0, y: 5 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={TAP}
+                        className={cn(
+                          'flex items-start gap-2.5 rounded-[14px] px-2.5 py-1.5 text-[12px] leading-snug transition-colors',
+                          live
+                            ? 'bg-[#FC087D]/[0.07] font-semibold text-black dark:bg-[#FC087D]/[0.12] dark:text-white'
+                            : dead
+                              ? 'bg-[#F2552C]/[0.08] font-medium text-[#F2552C]'
+                              : last && done
+                                ? 'font-medium text-black/80 dark:text-white/80'
+                                : 'font-medium text-[#868593]',
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            'mt-[1px] grid size-4 shrink-0 place-items-center rounded-full',
+                            live ? 'text-[#FC087D]' : dead ? 'text-[#F2552C]' : done ? 'text-emerald-600 dark:text-emerald-400' : 'text-[#868593]/70',
+                          )}
+                          aria-hidden
                         >
-                          <path d="M5 3.5 19 11l-6.2 1.6L10.6 19z" />
-                        </motion.svg>
-                      ) : dead ? (
-                        <svg viewBox="0 0 24 24" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round">
-                          <path d="M6 6l12 12M18 6 6 18" />
-                        </svg>
-                      ) : (
-                        <motion.svg viewBox="0 0 24 24" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" initial={{ scale: 0.4, opacity: 0 }} animate={{ scale: 1, opacity: 1 }}>
-                          <path d="m5 12.5 4.2 4.2L19 7" />
-                        </motion.svg>
-                      )}
-                    </span>
-                    <span className="min-w-0 flex-1 break-words">
-                      {step.label}
-                      {live && (
-                        <span className="ml-1.5 inline-flex items-center gap-[3px] align-middle" aria-hidden>
-                          {[0, 1, 2].map((dot) => (
-                            <motion.span
-                              key={dot}
-                              className="size-1 rounded-full bg-current"
-                              animate={{ opacity: [0.2, 1, 0.2] }}
-                              transition={{ duration: 0.9, repeat: Infinity, delay: dot * 0.15 }}
-                            />
-                          ))}
+                          {live ? (
+                            <motion.svg
+                              viewBox="0 0 24 24"
+                              className="size-4 drop-shadow-[0_2px_6px_rgba(252,8,125,0.45)]"
+                              fill="currentColor"
+                              animate={{ x: [0, 2, 0], y: [0, -2, 0] }}
+                              transition={{ duration: 0.9, repeat: Infinity, ease: 'easeInOut' }}
+                            >
+                              <path d="M5 3.5 19 11l-6.2 1.6L10.6 19z" />
+                            </motion.svg>
+                          ) : dead ? (
+                            <svg viewBox="0 0 24 24" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round">
+                              <path d="M6 6l12 12M18 6 6 18" />
+                            </svg>
+                          ) : (
+                            <svg viewBox="0 0 24 24" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round">
+                              <path d="m5 12.5 4.2 4.2L19 7" />
+                            </svg>
+                          )}
                         </span>
-                      )}
-                    </span>
-                  </motion.li>
-                )
-              })}
-            </ol>
-          </motion.div>
-        )}
-
+                        <span className="min-w-0 flex-1 break-words">
+                          {step.label}
+                          {live && (
+                            <span className="ml-1.5 inline-flex items-center gap-[3px] align-middle" aria-hidden>
+                              {[0, 1, 2].map((dot) => (
+                                <motion.span
+                                  key={dot}
+                                  className="size-1 rounded-full bg-current"
+                                  animate={{ opacity: [0.2, 1, 0.2] }}
+                                  transition={{ duration: 0.9, repeat: Infinity, delay: dot * 0.15 }}
+                                />
+                              ))}
+                            </span>
+                          )}
+                          {badges.length > 0 && (
+                            <span className="ml-1.5 inline-flex flex-wrap gap-1 align-middle">
+                              {badges.map((badge) => (
+                                <span key={badge} className="rounded-full bg-black/[0.05] px-1.5 py-[1px] text-[10px] font-semibold text-[#868593] dark:bg-white/[0.08]">
+                                  {badge}
+                                </span>
+                              ))}
+                            </span>
+                          )}
+                        </span>
+                      </motion.li>
+                    )
+                  })}
+                </ol>
+              </motion.section>
+            )
+          })()}
+        </AnimatePresence>
         <PromptBox
           className="w-full"
           value={text}
-          onValueChange={setText}
+          onValueChange={(next) => {
+            setText(next)
+            if (!next) {
+              setMention(null)
+              setClock(null)
+            }
+          }}
           onSubmit={send}
           status={cuttingNow ? 'streaming' : 'idle'}
           onStop={cancelCut}
           efforts={EFFORTS}
           hint="Hold for more styles"
-          placeholder={['Paste a video link', 'Cut from 0:05 to 0:12', 'Make a montage with @clip1 and @clip2', 'Make @clip1 look like this https://…', 'Make it feel retro']}
+          placeholder={['Paste a video link', 'Cut from 0:05 to 0:12', 'Type a time like 0:52 to cut from it', 'Make a montage with @clip1 and @clip2', 'Make it feel retro']}
           inputRef={inputRef}
           inputProps={{
             'aria-label': 'Link, edit or style',
-            'aria-expanded': Boolean(mention && options.length > 0),
-            'aria-controls': 'clippity-mentions',
+            'aria-expanded': suggestionCount > 0,
+            'aria-controls': suggestionCount > 0 ? 'clippity-suggestions' : undefined,
+            'aria-autocomplete': 'list',
             onChange: onInputChange,
             onClick: onInputClick,
             onKeyDown: onInputKeyDown,
@@ -1192,29 +1732,55 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
               </motion.button>
               <motion.button
                 type="button"
-                aria-label="Add a clip"
-                title="Add another clip"
+                aria-label="Add clips"
+                title={clips.length >= MAX_CLIPS ? `${MAX_CLIPS} clips is the limit` : clips.length > 0 ? `Add more clips (${clips.length}/${MAX_CLIPS})` : 'Add one or several clips at once'}
                 whileTap={{ scale: 0.88 }}
                 transition={TAP}
                 onClick={() => picker.current?.click()}
-                className="grid size-9 shrink-0 cursor-pointer place-items-center rounded-full bg-black/[0.06] text-xl leading-none text-[#868593] hover:text-black dark:bg-white/[0.08] dark:hover:text-white"
+                disabled={clips.length >= MAX_CLIPS}
+                className="flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-black/[0.06] px-2.5 text-[13px] font-semibold text-[#868593] transition-colors hover:text-black disabled:cursor-default disabled:opacity-40 dark:bg-white/[0.08] dark:hover:text-white"
               >
-                +
+                <svg viewBox="0 0 24 24" className="size-4" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
+                  <path d="M12 5v14M5 12h14" />
+                </svg>
+                {clips.length > 0 && (
+                  <span className="tabular-nums">
+                    {clips.length}/{MAX_CLIPS}
+                  </span>
+                )}
               </motion.button>
               <AnimatePresence>
-                {mention && options.length > 0 && (
-                  <motion.ul
-                    id="clippity-mentions"
-                    role="listbox"
-                    aria-label="Mention a clip or effect"
+                {suggestionCount > 0 && (
+                  <motion.div
+                    key={clock ? `time-${clock.from}-${clock.token}` : 'mention'}
                     initial={{ opacity: 0, y: 6, scale: 0.98 }}
                     animate={{ opacity: 1, y: 0, scale: 1 }}
                     exit={{ opacity: 0, y: 4, scale: 0.98 }}
                     transition={TAP}
-                    className="absolute bottom-full left-2 z-30 mb-2 max-h-60 w-72 max-w-[calc(100%-1rem)] overflow-y-auto rounded-2xl border border-black/[0.08] bg-white p-1 shadow-[0_18px_50px_-12px_rgba(0,0,0,0.35)] dark:border-white/10 dark:bg-[#1c1c1c]"
+                    className="absolute bottom-full left-2 z-30 mb-2 w-80 max-w-[calc(100%-1rem)] overflow-hidden rounded-2xl border border-black/[0.08] bg-white/95 shadow-[0_18px_50px_-12px_rgba(0,0,0,0.35)] backdrop-blur-xl dark:border-white/10 dark:bg-[#1c1c1c]/95"
                   >
-                    {mentionRows}
-                  </motion.ul>
+                    {clock && timeRows.length > 0 ? (
+                      <>
+                        <div className="flex items-center justify-between gap-2 px-3 pt-2.5 pb-1">
+                          <span className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wide text-[#868593] uppercase">
+                            <span className="size-1.5 rounded-full bg-[#FC087D]" aria-hidden />
+                            Cut from {clock.token}
+                          </span>
+                          <span className="text-[10px] font-medium text-[#868593]">{clock.duration > 0 && clock.hasClip ? `${formatTime(clock.duration)} clip` : 'time'}</span>
+                        </div>
+                        <ul id="clippity-suggestions" role="listbox" aria-label="Timestamp suggestions" className="clippity-scroll max-h-64 overflow-y-auto p-1 pt-0.5">
+                          {timeRows}
+                        </ul>
+                        <div className="flex items-center justify-between gap-2 border-t border-black/[0.05] px-3 py-1.5 text-[10px] font-medium text-[#868593] dark:border-white/[0.06]">
+                          <span>↑↓ choose · ⏎ or Tab to insert · Esc to close</span>
+                        </div>
+                      </>
+                    ) : (
+                      <ul id="clippity-suggestions" role="listbox" aria-label="Mention a clip or effect" className="clippity-scroll max-h-64 overflow-y-auto p-1">
+                        {mentionRows}
+                      </ul>
+                    )}
+                  </motion.div>
                 )}
               </AnimatePresence>
             </>

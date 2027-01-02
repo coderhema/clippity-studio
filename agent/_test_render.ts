@@ -1,4 +1,4 @@
-import { cutClips, detectCuts, probeVideo, styleChain } from "./render.js"
+import { cutClips, detectCuts, overlayKey, probeVideo, styleChain } from "./render.js"
 import type { CutSegment } from "./render.js"
 
 const dir = process.env.TEMP + "\\clippity-test"
@@ -36,6 +36,34 @@ const main = async () => {
   await run("whip", [{ path: a }, { path: b }], [{ source: 0, start: 0, end: 1.5 }, { source: 1, start: 0, end: 1.5, transition: "whip" }, { source: 0, start: 2, end: 3.5, transition: "dissolve" }])
   await run("reuse", [{ path: a }, { path: b }], [{ source: 0, start: 0, end: 1 }, { source: 0, start: 2, end: 2.8, effect: "punch-in" }, { source: 1, start: 0, end: 1.2, reverse: true, transition: "flash" }])
   await run("mixed", [{ path: a }, { path: b }], [{ source: 0, start: 0, end: 1.5, effect: "vhs" }, { source: 1, start: 0, end: 1.5, effect: "kaleidoscope" }, { source: 0, start: 3, end: 4 }])
+  for (const slug of ["glitch", "film", "golden", "dream", "night-vision", "thermal", "pixelate", "sketch", "neon", "spin", "zoom"]) {
+    await run(`fx_${slug}`, [{ path: a }], [{ start: 0.5, end: 1.8, effect: slug }])
+  }
+  for (const t of ["slideleft", "slideright", "slideup", "slidedown", "smoothleft", "smoothright", "circleopen", "circleclose", "radial", "pixelize", "zoomin", "hblur", "squeezeh", "squeezev", "diagtl", "hlwind", "coverleft", "revealright", "wipeleft", "wiperight", "wipeup", "wipedown", "fadeblack", "fadewhite"]) {
+    await run(`tr_${t}`, [{ path: a }, { path: b }], [{ source: 0, start: 0, end: 1.5 }, { source: 1, start: 0, end: 1.5, transition: t as CutSegment["transition"] }])
+  }
+  // GIF / sticker overlays: an alpha sticker GIF and a looping MP4 composite
+  // over the scene, alone and combined with a look, a reverse and a transition.
+  const gifDir = (process.env.TEMP || ".") + "\\clippity-giphy-probe"
+  const overlays = {
+    [overlayKey("cat")]: { path: gifDir + "\\sticker.gif", format: "gif" as const },
+    [overlayKey("fire")]: { path: gifDir + "\\fire.mp4", format: "mp4" as const },
+  }
+  const runOverlay = async (name: string, inputs: { path: string }[], segs: CutSegment[]) => {
+    try {
+      await cutClips(inputs, out(name), segs, undefined, overlays)
+      const info = await probeVideo(out(name))
+      console.log(`OK ${name}: ${info.width}x${info.height} ${info.duration.toFixed(2)}s`)
+    } catch (e) {
+      console.log(`FAIL ${name}: ${e instanceof Error ? e.message : e}`)
+    }
+  }
+  await runOverlay("ov_sticker", [{ path: a }], [{ start: 0.5, end: 2, overlay: "cat" }])
+  await runOverlay("ov_gif", [{ path: a }], [{ start: 0.5, end: 2, overlay: "fire", overlayPosition: "tl" }])
+  await runOverlay("ov_combo", [{ path: a }, { path: b }], [
+    { source: 0, start: 0, end: 1.5, effect: "glitch", overlay: "fire" },
+    { source: 1, start: 0, end: 1.5, reverse: true, transition: "dissolve", overlay: "cat", overlayPosition: "center" },
+  ])
   console.log("detect a:", JSON.stringify(await detectCuts(a)))
   console.log("detect b:", JSON.stringify(await detectCuts(b)))
   const ref = dir + "\\ref.mp4"
