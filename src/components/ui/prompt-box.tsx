@@ -88,7 +88,7 @@ export type PromptBoxProps = Omit<React.ComponentProps<'div'>, 'onSubmit' | 'chi
     actions?: React.ReactNode
     disabled?: boolean
     inputRef?: React.Ref<HTMLTextAreaElement>
-    inputProps?: Omit<React.ComponentProps<'textarea'>, 'ref' | 'value' | 'defaultValue' | 'onChange' | 'disabled' | 'rows'>
+    inputProps?: Omit<React.ComponentProps<'textarea'>, 'ref' | 'value' | 'defaultValue' | 'disabled' | 'rows'>
 }
 
 type Ghost = { id: number; text: string; scroll: number; width: number; height: number }
@@ -404,7 +404,10 @@ function PromptBox({
                         rows={1}
                         value={value}
                         disabled={disabled}
-                        onChange={(event) => setValue(event.target.value)}
+                        onChange={(event) => {
+                            setValue(event.target.value)
+                            inputProps?.onChange?.(event)
+                        }}
                         onKeyDown={handleKeyDown}
                         onKeyUp={(event) => {
                             inputProps?.onKeyUp?.(event)

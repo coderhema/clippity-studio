@@ -1,29 +1,34 @@
 # Clippity
 
-An agentic video editor. Paste a clip or a YouTube link, tell the agent how you
-want it to feel — *"make it feel retro"*, *"something cinematic"* — and it
-suggests a deck of edit styles with live canvas previews.
+An agentic video clipper. Drop in one or more clips (or paste links), then
+tell the agent what to do: *"cut from 0:05 to 0:12 with vhs and a whip pan"*,
+*"montage of @clip1 and @clip2 with white flash"*, or *"make @clip1 look like
+this https://… match the cuts"*. The agent plans the edit, renders it with
+ffmpeg, and shows each step with a little cursor while it works. You can also
+ask for a look in words ("make it feel retro") and pick from a deck of styles
+with live previews.
 
 Built with React 19, Vite, TypeScript, and Tailwind v4. The interface is a
-custom dark editor, and the style-suggestion agent is a small Node + Hono
-service that runs on a Fly.io **Sprite** (`clippity-agent`).
+dark editor, and the agent is a Node + Hono service that runs on a
+Fly.io **Sprite** (`clippity-agent`).
 
 **Live:** <https://clippity-agent-bqljk.sprites.app> — the sprite serves both
-the built frontend and the API from one origin, so the browser calls
-`/suggest`, `/remember`, `/health` on the same URL with no `VITE_AGENT_URL`.
+the built frontend and the API from one origin, so the browser calls the API
+on the same URL with no `VITE_AGENT_URL`.
 
 ## Layout
 
 ```
 src/                        the Vite + React frontend (the editor UI)
 agent/                      the Node + Hono agent that turns a prompt into styles
-  server.ts                 routes: /health, /suggest, /remember, /render, /transfer, /cut
+  server.ts                 routes: /health, /suggest, /remember, /render, /transfer, /cut, /library
   agent.ts                  picks the chat connector + blends Pinecone style memory
-  render.ts                 real editing: the nine looks rendered with ffmpeg, plus timestamp cuts
-  cut-plan.ts               timestamp parser ("0:05-0:12", "cut out 0:02", "last 5 seconds") + LLM fallback
+  render.ts                 real editing: the nine looks, effects, transitions, speed/reverse, multi-source cuts
+  cut-plan.ts               multi-clip planner: timestamps, @clip / @effect mentions, editing vocabulary, reference matching, LLM fallback
   source.ts                 fetches a link: direct video download, or yt-dlp for pages like YouTube
   connectors/nvidia.ts      Nemotron Lightning suggestions (key or Sprites gateway)
-  connectors/pinecone.ts    style memory: embed, remember, recall
+  connectors/pinecone.ts    style memory + clipping-style library (26 recipes, embed, remember, recall, seed)
+  connectors/box.ts         media storage and share links via Box
   connectors/huggingface.ts AI restyling via Hugging Face Inference Providers (fal-ai queue, Wan 2.2 I2V)
   connectors/openai.ts      OpenAI-compatible fallback adapter
   rank.ts                   deterministic keyword matcher (offline fallback)
@@ -107,39 +112,79 @@ calls its own origin, which is the same sprite URL.
   returned as a data URI: `{ video, model }`. Returns `501 { error, setupUrl }`
   until Hugging Face is connected (or `HF_TOKEN` is set); `422` for unreadable
   clips, `502`/`504` on provider failure or timeout.
-- **`POST /cut`** — timestamp cutting. Multipart (`file` upload + `instruction`)
-  or JSON `{ url | video (data URI), instruction }`. Direct `.mp4/.webm/.mov/...`
-  links are downloaded straight; YouTube and other pages go through `yt-dlp`.
-  The instruction is parsed deterministically first — ranges (`0:02-0:05`,
-  `0:07 to 0:09`, `1:20–1:30`, `90s`), drops ("cut out 0:02 to 0:04" keeps the
-  gaps), `first N seconds`, `last N minutes`, `from 0:10` — and only
-  instructions the parser cannot resolve fall back to the NVIDIA chat model
-  (JSON `{ segments: [{ start, end }] }`). ffmpeg trims the kept ranges, keeps
-  audio, concatenates them, and returns an H.264 MP4 with headers
-  `x-cut-segments` (`[{"start":2,"end":5}]`, in the output's playing order),
-  `x-cut-source` (`parser` | `model`), `x-cut-duration` and `x-cut-output`.
-  Limits: `CUT_MAX_SECONDS` (90), `CUT_DOWNLOAD_MB` (150), one side capped at
-  `RENDER_MAX_SIDE` (1280). Errors are JSON `{ error }`: `422` when no range can
-  be found or the site refuses server downloads, `413`/`504` for size/timeout.
-  **YouTube note:** YouTube blocks datacenter IPs ("Sign in to confirm you're
-  not a bot"), so on the sprite YouTube links return a clear `422` — upload the
-  file or use a direct video link instead.
-- **`GET /health`** → `{ ok, service, chat: 'nvidia'|'openai'|'local', memory, transfer, cut, cutModel }`
-  where `transfer` is true when Hugging Face is configured and `cutModel` when
-  the LLM cut fallback has a model available.
+- **`POST /cut`** — the agentic editor. It streams **NDJSON** (`application/x-ndjson`):
+  `{ type: "step", label, ... }` lines while working, then one
+  `{ type: "result", mp4, mime, segments, source, duration, clips, cuts?, recipes, shareUrl?, ... }`
+  or `{ type: "error", error, status }` line. Validation failures (`422`: no
+  instruction, no clips, more than `MAX_CUT_CLIPS` = 8; `413`: too large) are
+  plain JSON.
+  - **Input.** Multipart with an ordered list of `clip` fields: each is a File,
+    or a string URL (the UI appends File or URL in chip order), plus
+    `instruction` and an optional `reference` URL. JSON is also accepted:
+    `{ clips: [string | { url?, video?, name? }], reference?, instruction }`.
+    `clips` covers multiple sources; legacy single-source bodies (`file`,
+    `files`, `url`, `urls`, `video`) still work. Direct `.mp4/.webm/.mov/...`
+    links are downloaded straight; YouTube and other pages go through `yt-dlp`.
+  - **Style library (Pinecone).** Before planning, the instruction is embedded
+    and matched against the `clippity-styles` namespace (26 recipes: the nine
+    looks plus techniques such as beat-synced cuts, montage, b-roll, jump
+    cuts, L/J-cuts, slow-mo drop, whip pan, flash cut, hook…). The top matches
+    steer the plan and come back in `recipes`. When Pinecone is offline the same
+    recipes are scored locally, so planning still works. `seedRecipes()` runs at
+    boot when the library is enabled.
+  - **Planner.** The instruction is parsed deterministically first: ranges
+    (`0:02-0:05`, `0:07 to 0:09`, `1:20–1:30`, `90s`), drops ("cut out 0:02 to
+    0:04" keeps the gaps), `first N seconds`, `last N minutes`, `from 0:10`;
+    `@clipN` targets and `@effect` mentions; effects (the nine looks plus
+    `punch-in` and `shake`), speed, reverse, transitions (`dissolve`, `whip`,
+    `flash`, `fade`) and montage/supercut/trailer keywords. Empty text with
+    several clips keeps everything (a plain join). When the instruction asks to
+    match a reference ("look like this https://…", "match the cuts / pacing /
+    rhythm"), the reference is fetched and analysed with ffmpeg scene detection
+    (`detectCuts`) and the sources are cut on its rhythm. Only unresolved
+    instructions fall back to the NVIDIA chat model; anything still unplanned
+    ends in `keepAll`.
+  - **Render.** ffmpeg renders each scene (trim, look/effect, speed 0.25–4,
+    reverse, transition), then joins them. The result carries `segments`
+    (`[{ source, start, end, effect?, speed?, reverse?, transition? }]`),
+    `source` (`parser` | `model` | `reference`), `clips` metadata and `cuts`.
+  - **Box storage.** When Box is connected the finished MP4 is uploaded and a
+    share link comes back as `shareUrl`; failures are reported as `boxError`
+    and never fail the edit. With Box not connected the result includes
+    `boxSetupUrl`.
+  - Limits: `CUT_MAX_SECONDS` (90 per source), `CUT_DOWNLOAD_MB` (150), one side
+    capped at `RENDER_MAX_SIDE` (1280). **YouTube note:** YouTube blocks
+    datacenter IPs ("Sign in to confirm you're not a bot"), so on the sprite
+    YouTube links return a clear `422` — upload the file or use a direct video
+    link instead.
+- **`GET /library`** — the clipping-style library: `{ enabled, namespace, recipes }`
+  with the 26 built-in recipes. **`POST /library`** (re)seeds them into the
+  Pinecone `clippity-styles` namespace and returns `{ seeded }` (`seeded: 0`
+  when Pinecone is not configured).
+- **`GET /health`** → `{ ok, service, chat: 'nvidia'|'openai'|'local', memory, library, recipes, transfer, box, cut, cutModel }`
+  where `transfer` is true when Hugging Face is configured, `box` when Box is,
+  `library` when Pinecone is, `recipes` is the catalogue size and `cutModel`
+  when the LLM cut fallback has a model available.
 
-In the UI, **Render this look** sends the loaded clip + selected style to
-`/render` and shows the result with a Download MP4 link; **Restyle with AI**
-sends the clip to `/transfer` (the selected style's instruction, or whatever you
-typed in the prompt box) and plays the returned MP4 with a Download MP4 link.
-**Cut by timestamps** (or typing a sentence with a time range into the prompt
-box while a clip is loaded) sends the clip or its link plus the instruction to
-`/cut`, then shows the resolved ranges and plays the cut MP4 with a download.
+In the UI, the editor is one room: a stage, a row of clip chips (each can be
+activated or removed), and one prompt box. **+** or dropping files on the stage
+adds up to 8 videos; pasting a lone video link adds it as a clip. The pink
+**Clip** button (or Enter with a cutting/editing instruction) sends the chips
+to `/cut`. Type `@` in the prompt to mention a clip (`@clip1`) or an effect
+(`@vhs`, `@punch-in`). A link inside a sentence — *"make @clip1 look like this
+https://… match the cuts"* — is sent as the `reference`; the agent then shows
+each step (fetching, watching the reference for cuts, recalling the library,
+planning, rendering scene by scene) in a live list with a moving cursor, and
+the finished cut plays with segment chips, the recipes used, a download and,
+when Box is connected, **Open in Box**. Sentences without a cut intent still
+go to `/suggest`. **Render this look** sends the active clip + selected style
+to `/render`; **Restyle with AI** sends it to `/transfer`.
 The look cards are Eyecandy-style tiles: looping muted MP4 thumbnails
 transcoded from Eyecandy's public demo GIFs and vendored under `public/styles/`
 (so the page does not hotlink or depend on eyecannndy.com at runtime), with a
 link out to each technique on Eyecandy.
-The interface is dark-only (`.dark` on `<html>`, a deep `#0a0406` background).
+The palette is defined with Tailwind's `.dark` class variant; the app ships
+dark (a `.dark` class on `<html>`).
 
 ### Configuration (env)
 
@@ -155,7 +200,14 @@ through the Sprites connector gateway. The service only needs the gateway bases:
 | `PINECONE_BASE_URL` | `https://api.sprites.dev/v1/gateway/pinecone/<id>` | Pinecone via connector gateway |
 | `PINECONE_INDEX` | `chit` | existing dense cosine index (1024) |
 | `PINECONE_NAMESPACE` | `clippity-memory` | memory namespace, leaves other data alone |
+| `PINECONE_STYLES_NAMESPACE` | `clippity-styles` | clipping-style library namespace (also holds the 26 seeded recipes) |
+| `PINECONE_RECIPE_MIN_SCORE` | `0.25` | minimum similarity for a library recipe to steer a plan |
 | `PINECONE_EMBED_MODEL` | `llama-text-embed-v2` | Pinecone-hosted embeddings (1024) |
+| `PINECONE_TIMEOUT_MS` | `8000` | Pinecone request timeout |
+| `BOX_GATEWAY_URL` | `https://api.sprites.dev/v1/gateway/box/<id>` | Box via connector gateway (no auth header); uploads finished edits and returns a share link |
+| `BOX_TOKEN` / `BOX_GATEWAY_URL` | — | direct Box token alternative for local dev |
+| `BOX_FOLDER_NAME` / `BOX_FOLDER_ID` | `clippity` / — | destination folder for edits |
+| `BOX_TIMEOUT_MS` | `30000` | Box upload timeout |
 | `NVIDIA_API_KEY` | — | optional direct key for `/suggest` |
 | `NVIDIA_BASE_URL` | `https://integrate.api.nvidia.com/v1` | direct NVIDIA base (with `NVIDIA_API_KEY`) |
 | `NVIDIA_VLM_MODEL` | `nvidia/nemotron-3.5-lightning-30b-a3b` | chat model |
@@ -182,7 +234,11 @@ NVIDIA's hosted embedding models (`nemotron-3.5-embed-*`) are currently
 npm run build               # tsc + vite build (frontend)
 npm run lint                # oxlint
 cd agent; npm run build     # type-check the agent
+cd agent; npx tsx _test_cut.ts     # planner + reference matching cases
+cd agent; npx tsx _test_render.ts  # ffmpeg effects, transitions, speed, scene detection
 ```
+
+The agent harnesses are excluded from `tsconfig.agent.json`.
 
 ## Deploying to the Sprite (Sprites 1)
 
@@ -196,7 +252,7 @@ $fly = "$env:USERPROFILE\.fly\bin\fly.exe"
 npm run build
 
 # 1. Push the agent source (no node_modules)
-foreach ($f in 'package.json','package-lock.json','tsconfig.agent.json','server.ts','agent.ts','rank.ts','render.ts','styles.ts') {
+foreach ($f in 'package.json','package-lock.json','tsconfig.agent.json','server.ts','agent.ts','rank.ts','render.ts','styles.ts','cut-plan.ts','source.ts') {
   & $fly sprites file push -s clippity-agent "agent\$f" "/home/sprite/clippity-agent/$f"
 }
 & $fly sprites file push -s clippity-agent -r agent\connectors /home/sprite/clippity-agent/connectors
@@ -253,6 +309,21 @@ the sprite therefore needs a direct token:
 `https://router.huggingface.co`); the sprite does not go through the connector
 gateway for restyling. Until a credential is present the UI shows the setup
 link when a restyle is requested.
+
+### Enabling Box storage
+
+Finished edits can be uploaded to Box and returned as a share link. The style
+library and memory portions of the sprite gateway are separate from Box:
+
+1. Connect Box for the sprite at
+   <https://fly.io/dashboard/olugbemi-tolulope/sprites/connectors/new?type=box&sprite=clippity-agent>.
+2. Put the resulting gateway base in the service env as `BOX_GATEWAY_URL`
+   (recreate the service the same way as for `HF_TOKEN`), optionally with
+   `BOX_FOLDER_NAME` (default `clippity`). The folder is created on first upload.
+3. `/health` then reports `"box":true`, and `/cut` results include `shareUrl`.
+   If the upload fails the edit still completes and the result carries
+   `boxError`. Until Box is connected the UI shows a **Connect Box for share
+   links** hint under a finished cut.
 
 ## Security
 

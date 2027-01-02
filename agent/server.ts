@@ -2,17 +2,19 @@ import { serve } from '@hono/node-server'
 import { serveStatic } from '@hono/node-server/serve-static'
 import { Hono } from 'hono'
 import { cors } from 'hono/cors'
+import { stream } from 'hono/streaming'
 import { existsSync, readFileSync } from 'node:fs'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { resolveSuggest } from './agent.js'
-import { cutModelEnabled, planCut } from './cut-plan.js'
+import { cutModelEnabled, planMultiCut, type ReferenceCuts, type StyleRecipe } from './cut-plan.js'
+import { BOX_SETUP_URL, boxEnabled, uploadFile } from './connectors/box.js'
 import { HF_SETUP_URL, hfEnabled, transferVideo } from './connectors/huggingface.js'
 import { nvidiaEnabled } from './connectors/nvidia.js'
-import { memoryEnabled, remember } from './connectors/pinecone.js'
-import { MAX_UPLOAD_BYTES, VideoError, cutVideo, grabFrame, probeVideo, renderStyle } from './render.js'
+import { RECIPES, libraryEnabled, memoryEnabled, recallRecipes, remember, seedRecipes } from './connectors/pinecone.js'
+import { MAX_UPLOAD_BYTES, VideoError, cutClips, detectCuts, grabFrame, probeVideo, renderStyle, type VideoInfo } from './render.js'
 import { fetchSource } from './source.js'
 import { STYLES } from './styles.js'
 
@@ -32,7 +34,10 @@ app.get('/health', (c) =>
     service: 'clippity-agent',
     chat: chatMode(),
     memory: memoryEnabled(),
+    library: libraryEnabled(),
+    recipes: RECIPES.length,
     transfer: hfEnabled(),
+    box: boxEnabled(),
     cut: true,
     cutModel: cutModelEnabled(),
   }),
@@ -92,92 +97,286 @@ app.post('/render', async (c) => {
   }
 })
 
-// Timestamp cutting: give it a clip (upload, base64 data URI or a link —
-// YouTube and friends are fetched with yt-dlp) and an instruction like
-// "cut from 0:05 to 0:12 and 0:30-0:40". The instruction becomes keep-ranges
-// (parser or NVIDIA), ffmpeg trims and joins them, and the MP4 comes back with
-// the resolved ranges in the x-cut-segments header.
-app.post('/cut', async (c) => {
-  const declared = Number(c.req.header('content-length') || 0)
-  if (declared > MAX_UPLOAD_BYTES + 1024 * 1024) return c.json({ error: TOO_LARGE }, 413)
+// Agentic editing: give it one or more clips (uploads, base64 data URIs or
+// links — YouTube and friends are fetched with yt-dlp), an optional reference
+// video whose cuts should be matched, and a plain-English instruction like
+// "cut clip 1 to the beat with VHS on clip 2 and a whip pan". The instruction
+// is planned across all sources (deterministic parser, reference rhythm, or
+// the NVIDIA model), recalled Pinecone recipes inform the plan, ffmpeg renders
+// every scene with its own effect/speed/transition, the finished edit is
+// published to Box when connected, and the whole run streams back as NDJSON:
+//   {"type":"step","label":"..."}            one per stage, as it happens
+//   {"type":"result", mp4, segments, ...}    the finished edit
+//   {"type":"error","error":"...", ...}      a failure mid-run
+// Validation errors before the stream starts stay ordinary JSON non-200s.
 
-  let instruction = ''
-  let url = ''
-  let upload: File | null = null
-  let dataUri = ''
+const MAX_CUT_CLIPS = 8
+
+type CutInput = { file?: File; dataUri?: string; url?: string; name?: string }
+
+function field(form: FormData, key: string): string {
+  const value = form.get(key)
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function fmtClock(seconds: number): string {
+  const m = Math.floor(seconds / 60)
+  const s = seconds - m * 60
+  return `${m}:${s.toFixed(1).padStart(4, '0')}`
+}
+
+async function readCutRequest(c: {
+  req: { header: (name: string) => string | undefined; formData: () => Promise<FormData>; json: () => Promise<unknown> }
+}): Promise<{ clips: CutInput[]; reference: string; instruction: string } | { error: string; status: 400 | 413 | 422 }> {
   const type = c.req.header('content-type') || ''
+  let clips: CutInput[] = []
+  let instruction = ''
+  let reference = ''
+  let totalBytes = 0
+
   if (type.includes('multipart/form-data')) {
     let form: FormData
     try {
       form = await c.req.formData()
     } catch {
-      return c.json({ error: 'Expected a multipart form with a video "file" and an "instruction".' }, 400)
+      return { error: 'Expected a multipart form with clip files/links and an "instruction".', status: 400 }
     }
-    const f = form.get('file')
-    if (f instanceof File && f.size > 0) upload = f
-    instruction = typeof form.get('instruction') === 'string' ? (form.get('instruction') as string) : ''
-    url = typeof form.get('url') === 'string' ? ((form.get('url') as string) || '').trim() : ''
-    dataUri = typeof form.get('video') === 'string' ? ((form.get('video') as string) || '').trim() : ''
+    instruction = field(form, 'instruction')
+    reference = field(form, 'reference')
+    // "clip" entries keep the caller's order: a File is an upload, a string is a link.
+    for (const entry of form.getAll('clip')) {
+      if (entry instanceof File && entry.size > 0) {
+        totalBytes += entry.size
+        clips.push({ file: entry, name: entry.name })
+      } else if (typeof entry === 'string' && entry.trim()) {
+        clips.push({ url: entry.trim() })
+      }
+    }
+    if (clips.length === 0) {
+      for (const key of ['files', 'file']) {
+        for (const entry of form.getAll(key)) {
+          if (entry instanceof File && entry.size > 0) {
+            totalBytes += entry.size
+            clips.push({ file: entry, name: entry.name })
+          }
+        }
+      }
+      for (const key of ['urls', 'url']) {
+        for (const entry of form.getAll(key)) {
+          const value = typeof entry === 'string' ? entry.trim() : ''
+          if (value) clips.push({ url: value })
+        }
+      }
+      const video = field(form, 'video')
+      if (video) clips.push({ dataUri: video })
+    }
   } else {
-    let body: { url?: unknown; video?: unknown; instruction?: unknown }
+    let body: { clips?: unknown; urls?: unknown; url?: unknown; video?: unknown; reference?: unknown; instruction?: unknown }
     try {
-      body = await c.req.json()
+      body = (await c.req.json()) as typeof body
     } catch {
-      return c.json({ error: 'Expected JSON with "url" (or "video") and "instruction".' }, 400)
+      return { error: 'Expected JSON with "clips" (or "url"/"video") and "instruction".', status: 400 }
     }
-    instruction = typeof body?.instruction === 'string' ? body.instruction : ''
-    url = typeof body?.url === 'string' ? body.url.trim() : ''
-    dataUri = typeof body?.video === 'string' ? body.video.trim() : ''
+    instruction = typeof body?.instruction === 'string' ? body.instruction.trim() : ''
+    reference = typeof body?.reference === 'string' ? body.reference.trim() : ''
+    const list = Array.isArray(body?.clips) ? body.clips : []
+    for (const item of list) {
+      if (typeof item === 'string' && item.trim()) clips.push({ url: item.trim() })
+      else if (item && typeof item === 'object') {
+        const row = item as { url?: unknown; video?: unknown; name?: unknown }
+        const url = typeof row.url === 'string' ? row.url.trim() : ''
+        const video = typeof row.video === 'string' ? row.video.trim() : ''
+        const name = typeof row.name === 'string' ? row.name : undefined
+        if (url) clips.push({ url, name })
+        else if (video) clips.push({ dataUri: video, name })
+      }
+    }
+    if (clips.length === 0) {
+      if (typeof body?.url === 'string' && body.url.trim()) clips.push({ url: body.url.trim() })
+      if (typeof body?.video === 'string' && body.video.trim()) clips.push({ dataUri: body.video.trim() })
+    }
   }
 
-  if (!instruction.trim()) return c.json({ error: 'Say where to cut, for example "0:05 to 0:12".' }, 422)
-  if (upload && upload.size > MAX_UPLOAD_BYTES) return c.json({ error: TOO_LARGE }, 413)
-  if (dataUri && dataUri.length > MAX_TRANSFER_CHARS) return c.json({ error: 'That clip is too large to upload. Try a shorter one.' }, 413)
-  if (!upload && !url && !dataUri) return c.json({ error: 'Give a video link or upload a clip to cut.' }, 422)
+  if (!instruction) return { error: 'Say what to cut or edit, for example "0:05 to 0:12".', status: 422 }
+  if (clips.length === 0) return { error: 'Give a video link or upload a clip to cut.', status: 422 }
+  if (clips.length > MAX_CUT_CLIPS) return { error: `Up to ${MAX_CUT_CLIPS} clips can be edited at once.`, status: 422 }
+  if (totalBytes > MAX_UPLOAD_BYTES * MAX_CUT_CLIPS) return { error: TOO_LARGE, status: 413 }
+  for (const clip of clips) {
+    if (clip.file && clip.file.size > MAX_UPLOAD_BYTES) return { error: TOO_LARGE, status: 413 }
+    if (clip.dataUri && clip.dataUri.length > MAX_TRANSFER_CHARS) return { error: 'That clip is too large to upload. Try a shorter one.', status: 413 }
+  }
+  return { clips, reference, instruction }
+}
 
-  const dir = await mkdtemp(join(tmpdir(), 'clippity-cut-'))
+app.post('/cut', async (c) => {
+  const declared = Number(c.req.header('content-length') || 0)
+  if (declared > MAX_UPLOAD_BYTES * MAX_CUT_CLIPS + 2 * 1024 * 1024) return c.json({ error: TOO_LARGE }, 413)
+
+  const parsed = await readCutRequest(c)
+  if ('error' in parsed) return c.json({ error: parsed.error }, parsed.status)
+  const { clips, reference, instruction } = parsed
+
+  c.header('content-type', 'application/x-ndjson; charset=utf-8')
+  c.header('cache-control', 'no-store')
+  c.header('x-accel-buffering', 'no')
+
+  return stream(c, async (s) => {
+    const emit = async (event: Record<string, unknown>) => {
+      try {
+        await s.write(`${JSON.stringify(event)}\n`)
+      } catch {
+        // client went away; keep rendering so the work isn't half-done on retry
+      }
+    }
+    const step = (label: string, extra: Record<string, unknown> = {}) => emit({ type: 'step', label, ...extra })
+
+    const dir = await mkdtemp(join(tmpdir(), 'clippity-cut-'))
+    try {
+      const paths: string[] = []
+      const infos: VideoInfo[] = []
+      const names: string[] = []
+      for (let i = 0; i < clips.length; i++) {
+        const clip = clips[i]
+        const label = clips.length > 1 ? `clip ${i + 1} of ${clips.length}` : 'the clip'
+        const name = clip.name || (clip.url ? clip.url.split(/[?#]/)[0].split('/').pop() || `clip ${i + 1}` : `clip ${i + 1}`)
+        await step(clip.url ? `Fetching ${label}` : `Reading ${label}`, { clip: i })
+        const sub = join(dir, `src-${i}`)
+        await mkdir(sub, { recursive: true })
+        let inputPath: string
+        if (clip.file) {
+          const ext = extname(clip.file.name || '').toLowerCase()
+          inputPath = join(sub, TEMP_EXT.test(ext) ? `input${ext}` : 'input.bin')
+          await writeFile(inputPath, new Uint8Array(await clip.file.arrayBuffer()))
+        } else if (clip.dataUri) {
+          if (!DATA_URI.test(clip.dataUri)) throw new VideoError(422, "'video' must be a base64 video data URI.")
+          inputPath = join(sub, 'input.bin')
+          await writeFile(inputPath, Buffer.from(clip.dataUri.slice(clip.dataUri.indexOf(',') + 1), 'base64'))
+        } else {
+          inputPath = await fetchSource(clip.url || '', sub)
+        }
+        const info = await probeVideo(inputPath)
+        if (!(info.duration > 0) || !(info.width > 0) || !(info.height > 0)) {
+          throw new VideoError(422, `Couldn't measure ${clips.length > 1 ? `clip ${i + 1}` : 'that clip'}, so timestamps can't be resolved.`)
+        }
+        paths.push(inputPath)
+        infos.push(info)
+        names.push(name)
+      }
+      const totalDuration = infos.reduce((n, info) => n + info.duration, 0)
+      const sources = infos.map((info, i) => ({ duration: info.duration, name: names[i] }))
+
+      let referenceCuts: ReferenceCuts | undefined
+      if (reference) {
+        await step('Fetching the reference video')
+        const refDir = join(dir, 'ref')
+        await mkdir(refDir, { recursive: true })
+        const refPath = await fetchSource(reference, refDir)
+        const refInfo = await probeVideo(refPath)
+        if (!(refInfo.duration > 0)) throw new VideoError(422, "Couldn't measure the reference video.")
+        await step('Watching the reference for its cuts')
+        const detected = await detectCuts(refPath, refInfo.duration)
+        referenceCuts = { duration: detected.duration, cuts: detected.cuts }
+        await step(
+          detected.cuts.length > 0
+            ? `Found ${detected.cuts.length} cut${detected.cuts.length === 1 ? '' : 's'} in the reference at ${detected.cuts.slice(0, 8).map(fmtClock).join(', ')}${detected.cuts.length > 8 ? '…' : ''}`
+            : 'The reference plays as one shot — matching its pacing',
+          { cuts: detected.cuts.length },
+        )
+      }
+
+      await step('Recalling clipping techniques from the style library')
+      const recalled: StyleRecipe[] = await recallRecipes(instruction, 6)
+      if (recalled.length > 0 && libraryEnabled()) {
+        await step(`Style library: ${recalled.slice(0, 3).map((r) => r.name).join(', ')}`, { recipes: recalled.length })
+      } else if (recalled.length > 0) {
+        await step(`Style library offline — local techniques: ${recalled.slice(0, 3).map((r) => r.name).join(', ')}`, { recipes: recalled.length, offline: true })
+      } else {
+        await step('No library recipe matched — using the built-in editing vocabulary')
+      }
+
+      await step('Planning the edit')
+      const plan = await planMultiCut(sources, instruction, { recipes: recalled, reference: referenceCuts })
+      if (plan.error) throw new VideoError(422, plan.error)
+      if (plan.segments.length === 0) {
+        const hint = clips.length === 1 ? ` — the clip is ${Math.round(totalDuration)}s long` : ` — the clips add up to ${Math.round(totalDuration)}s`
+        throw new VideoError(422, `Couldn't turn that into cut ranges. Try "0:05 to 0:12", "make a fast montage with VHS", or "match the cuts of the reference"${hint}.`)
+      }
+      const sceneWord = `${plan.segments.length} scene${plan.segments.length === 1 ? '' : 's'}`
+      const how = plan.source === 'reference' ? `matched to the reference's rhythm` : plan.source === 'model' ? 'understood by the editor model' : 'parsed from your instruction'
+      await step(`Planned ${sceneWord}, ${how}`, { source: plan.source, scenes: plan.segments.length })
+
+      const outputPath = join(dir, 'cut.mp4')
+      await cutClips(
+        paths.map((path, i) => ({ path, info: infos[i] })),
+        outputPath,
+        plan.segments,
+        (done, total, label) => {
+          void step(label, { scene: done, scenes: total })
+          if (done === total) void step('Joining the scenes')
+        },
+      )
+      const mp4 = await readFile(outputPath)
+
+      let shareUrl: string | undefined
+      let boxError: string | undefined
+      let boxSetupUrl: string | undefined
+      if (boxEnabled()) {
+        await step('Storing the edit in Box')
+        try {
+          const uploaded = await uploadFile(`clippity-edit-${Date.now()}.mp4`, new Uint8Array(mp4), 'video/mp4')
+          shareUrl = uploaded.sharedUrl || uploaded.downloadUrl
+          await step(shareUrl ? 'Saved to Box with a shareable link' : 'Saved to Box')
+        } catch (err) {
+          boxError = err instanceof Error ? err.message.slice(0, 240) : 'Box upload failed'
+          console.error('box upload failed:', boxError)
+          await step("Couldn't save to Box — the edit is still ready below")
+        }
+      } else {
+        boxSetupUrl = BOX_SETUP_URL
+      }
+
+      const outSeconds = plan.segments.reduce((n, seg) => n + (seg.end - seg.start) / (seg.speed ?? 1), 0)
+      await emit({
+        type: 'result',
+        mp4: mp4.toString('base64'),
+        mime: 'video/mp4',
+        segments: plan.segments,
+        source: plan.source,
+        duration: Math.round(totalDuration * 100) / 100,
+        clips: infos.map((info, i) => ({ index: i, name: names[i], duration: Math.round(info.duration * 100) / 100, width: info.width, height: info.height })),
+        cuts: plan.cuts,
+        output: Math.round(outSeconds * 100) / 100,
+        recipes: recalled.map((r) => ({ slug: r.slug, name: r.name, summary: r.summary, score: r.score })),
+        ...(shareUrl ? { shareUrl } : {}),
+        ...(boxSetupUrl ? { boxSetupUrl } : {}),
+        ...(boxError ? { boxError } : {}),
+      })
+    } catch (err) {
+      if (err instanceof VideoError) {
+        await emit({ type: 'error', error: err.message, status: err.status })
+      } else {
+        console.error('cut failed:', err)
+        await emit({ type: 'error', error: 'The cut failed on the video service.', status: 500 })
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true }).catch(() => {})
+    }
+  })
+})
+
+// The clipping-style library: the catalogued looks plus the editing
+// techniques (montage, B-roll intercut, beat-synced cuts, ...) that live in
+// Pinecone's `clippity-styles` namespace and are recalled when planning edits.
+app.get('/library', (c) => c.json({ enabled: libraryEnabled(), namespace: process.env.PINECONE_STYLES_NAMESPACE || 'clippity-styles', recipes: RECIPES }))
+
+app.post('/library', async (c) => {
+  if (!libraryEnabled()) return c.json({ seeded: 0, reason: 'memory not configured' }, 200)
   try {
-    let inputPath: string
-    if (upload) {
-      const ext = extname(upload.name || '').toLowerCase()
-      inputPath = join(dir, TEMP_EXT.test(ext) ? `input${ext}` : 'input.bin')
-      await writeFile(inputPath, new Uint8Array(await upload.arrayBuffer()))
-    } else if (dataUri) {
-      if (!DATA_URI.test(dataUri)) return c.json({ error: "'video' must be a base64 video data URI." }, 422)
-      inputPath = join(dir, 'input.bin')
-      await writeFile(inputPath, Buffer.from(dataUri.slice(dataUri.indexOf(',') + 1), 'base64'))
-    } else {
-      inputPath = await fetchSource(url, dir)
-    }
-
-    const info = await probeVideo(inputPath)
-    if (!(info.duration > 0)) return c.json({ error: "Couldn't measure that clip, so timestamps can't be resolved." }, 422)
-    const plan = await planCut(instruction.trim(), info.duration)
-    if (plan.segments.length === 0) {
-      return c.json({ error: `Couldn't find a time range in that instruction. Try "0:05 to 0:12" — the clip is ${Math.round(info.duration)}s long.` }, 422)
-    }
-
-    const outputPath = join(dir, 'cut.mp4')
-    await cutVideo(inputPath, outputPath, plan.segments)
-    const mp4 = await readFile(outputPath)
-    const span = plan.segments.reduce((n, s) => n + (s.end - s.start), 0)
-    return c.body(new Uint8Array(mp4), 200, {
-      'content-type': 'video/mp4',
-      'content-length': String(mp4.byteLength),
-      'content-disposition': 'attachment; filename="clippity-cut.mp4"',
-      'cache-control': 'no-store',
-      'access-control-expose-headers': 'x-cut-segments,x-cut-source,x-cut-duration',
-      'x-cut-segments': JSON.stringify(plan.segments),
-      'x-cut-source': plan.source,
-      'x-cut-duration': String(Math.round(info.duration * 100) / 100),
-      'x-cut-output': String(Math.round(span * 100) / 100),
-    })
+    const seeded = await seedRecipes()
+    return c.json({ seeded }, 200)
   } catch (err) {
-    if (err instanceof VideoError) return c.json({ error: err.message }, err.status)
-    console.error('cut failed:', err)
-    return c.json({ error: 'The cut failed on the video service.' }, 500)
-  } finally {
-    await rm(dir, { recursive: true, force: true }).catch(() => {})
+    console.error('library seed failed:', err instanceof Error ? err.message : err)
+    return c.json({ error: 'Failed to seed the style library.' }, 502)
   }
 })
 
@@ -301,7 +500,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 const STATIC_DIR = process.env.STATIC_DIR || join(here, 'dist')
 const INDEX_HTML = join(STATIC_DIR, 'index.html')
 const hasStatic = existsSync(INDEX_HTML)
-const API_PATHS = ['/health', '/suggest', '/remember', '/transfer', '/render', '/cut']
+const API_PATHS = ['/health', '/suggest', '/remember', '/transfer', '/render', '/cut', '/library']
 
 if (hasStatic) {
   app.use(
@@ -333,6 +532,12 @@ app.notFound((c) => {
 const port = Number(process.env.PORT ?? 8787)
 serve({ fetch: app.fetch, port, hostname: '0.0.0.0' }, (info) => {
   console.log(
-    `clippity-agent listening on :${info.port} (chat=${chatMode()}, memory=${memoryEnabled() ? 'pinecone' : 'off'}, static=${hasStatic ? STATIC_DIR : 'off'})`,
+    `clippity-agent listening on :${info.port} (chat=${chatMode()}, memory=${memoryEnabled() ? 'pinecone' : 'off'}, library=${libraryEnabled() ? `${RECIPES.length} recipes` : 'off'}, box=${boxEnabled() ? 'on' : 'off'}, static=${hasStatic ? STATIC_DIR : 'off'})`,
   )
+  if (libraryEnabled()) {
+    // Keep the Pinecone style library in step with the code on every boot.
+    seedRecipes()
+      .then((n) => console.log(`style library seeded: ${n} recipes`))
+      .catch((err) => console.error('style library seed failed:', err instanceof Error ? err.message : err))
+  }
 })

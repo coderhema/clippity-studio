@@ -10,22 +10,37 @@ import Scrubber from '@/components/scrubber'
 import StyleDeck from '@/components/style-deck'
 import FxCanvas from '@/components/fx-canvas'
 import { ACCENTS, STYLES, type Style } from '@/lib/styles'
-import { AgentError, cutVideo, rememberPick, renderVideo, suggestAgent, transferVideo } from '@/lib/agent'
+import { AgentError, cutVideo, rememberPick, renderVideo, suggestAgent, transferVideo, type CutClip, type CutSegment, type CutStep } from '@/lib/agent'
+import { cn } from '@/lib/utils'
 
 const BLUE = '#1A73F2'
 const TAP: Transition = { type: 'spring', duration: 0.25, bounce: 0.3 }
 const SWAP: Transition = { type: 'spring', duration: 0.45, bounce: 0.15 }
 
 type JobStatus = 'rendering' | 'rendered' | 'transferring' | 'transferred' | 'cutting' | 'cut' | 'error'
-type Job = { kind: 'render' | 'transfer' | 'cut'; status: JobStatus; detail?: string; error?: string; setupUrl?: string; url?: string; download?: string }
+type Job = {
+  kind: 'render' | 'transfer' | 'cut'
+  status: JobStatus
+  detail?: string
+  error?: string
+  setupUrl?: string
+  url?: string
+  download?: string
+  /** One line per rendered scene, e.g. "Clip 2 · 0:02–0:05 · VHS · 0.5× speed". */
+  segments?: string[]
+  recipes?: string[]
+  shareUrl?: string
+  boxError?: string
+  boxSetupUrl?: string
+}
 
 const JOB_STATES: Record<string, { label?: string; active?: boolean }> = {
   rendering: { label: 'Rendering clip', active: true },
   rendered: { label: 'Clip rendered', active: false },
   transferring: { label: 'Restyling with AI', active: true },
   transferred: { label: 'Restyled with AI', active: false },
-  cutting: { label: 'Cutting to your timestamps', active: true },
-  cut: { label: 'Clip cut', active: false },
+  cutting: { label: 'Editing with the agent', active: true },
+  cut: { label: 'Edit ready', active: false },
 }
 
 function readAsDataUri(file: File): Promise<string> {
@@ -230,11 +245,96 @@ const EFFORTS: PromptEffort[] = [
   { id: '5', label: 'Go wild', color: '#FC4C01' },
 ]
 
+// --- the edit room: several clips, @mentions, and the agent's live trail -----
+
+const MAX_CLIPS = 8
+const VIDEO_EXT = /\.(mp4|m4v|mov|webm|mkv|avi|ogv|3gp)$/i
+const isVideoFile = (file: File) => file.type.startsWith('video/') || VIDEO_EXT.test(file.name)
+
+/** A clip in the edit, in the order the agent receives it. */
+type Clip = { id: number; kind: 'file' | 'youtube'; value: string; name: string; file?: File }
+
+type MentionOption = { key: string; group: 'Clips' | 'Effects'; insert: string; label: string; detail: string }
+
+const EFFECT_OPTIONS: { slug: string; name: string }[] = [
+  ...STYLES.map((s) => ({ slug: s.slug, name: s.name })),
+  { slug: 'punch-in', name: 'Punch in' },
+  { slug: 'shake', name: 'Shake' },
+]
+
+function buildMentionOptions(clips: Clip[], rawQuery: string): MentionOption[] {
+  const query = rawQuery.toLowerCase()
+  const clipOptions: MentionOption[] = clips.map((clip, i) => ({
+    key: `clip-${clip.id}`,
+    group: 'Clips',
+    insert: `clip${i + 1}`,
+    label: `Clip ${i + 1}`,
+    detail: clip.name,
+  }))
+  const effectOptions: MentionOption[] = EFFECT_OPTIONS.map((effect) => ({
+    key: `fx-${effect.slug}`,
+    group: 'Effects',
+    insert: effect.slug,
+    label: effect.name,
+    detail: 'effect',
+  }))
+  const all = [...clipOptions, ...effectOptions]
+  if (!query) return all.slice(0, 8)
+  return all
+    .filter(
+      (option) =>
+        option.insert.toLowerCase().includes(query) ||
+        option.label.toLowerCase().includes(query) ||
+        (option.group === 'Clips' && option.detail.toLowerCase().includes(query)),
+    )
+    .slice(0, 10)
+}
+
+const URL_IN_TEXT = /https?:\/\/[^\s<>"']+/i
+
+/** Pull the first link out of a sentence: the words are the instruction, the link is the reference to match. */
+function splitReference(prompt: string): { instruction: string; reference?: string } {
+  const match = prompt.match(URL_IN_TEXT)
+  if (!match) return { instruction: prompt.trim() }
+  const reference = match[0].replace(/[)\].,;:!?]+$/g, '')
+  const instruction = prompt.replace(match[0], ' ').replace(/\s+/g, ' ').trim()
+  return { instruction: instruction || 'Match the cuts and pacing', reference }
+}
+
+const CUT_INTENT =
+  /\b(cut|cuts|cutting|trim|trims|trimming|clip|clips|clipping|keep|keeps|remove|removes|drop|skip|take|only|last|first|montage|supercut|highlight|highlights|reel|trailer|edit|edits|editing|b-?roll|jump[- ]?cuts?|slow[- ]?mo|slow[- ]?motion|speed|speeds|faster|reverse|rewind|loop|transition|transitions|dissolve|whip|flash|fade|shake|shaky|jitter|handheld|punch[- ]?in|zoom|snap zoom|vhs|fisheye|kaleido\w*|glitch|slit[- ]?scan|wiggle\w*|morph\w*|trippy|trip|void|monochrome|black and white|grayscale|grey?s?cale|noir|aspect[- ]?ratio|letterbox|combine|join|together|merge|both|all clips|use all|match the (cuts|edit|pacing|rhythm)|same (cuts|edit|pacing|rhythm)|b-rolls|re-?order|reorder|punched? in)\b/i
+
+const CLOCK = /\b\d{1,2}:\d{2}\b/
+
+function wantsCut(prompt: string): boolean {
+  return CLOCK.test(prompt) || CUT_INTENT.test(prompt)
+}
+
+function effectLabel(slug?: string): string | null {
+  if (!slug) return null
+  const known = STYLES.find((s) => s.slug === slug)
+  if (known) return known.name
+  if (slug === 'punch-in') return 'Punch in'
+  if (slug === 'shake') return 'Shake'
+  return slug
+}
+
+function describeSegment(segment: CutSegment): string {
+  const parts = [`Clip ${segment.source + 1}`, `${formatTime(segment.start)}–${formatTime(segment.end)}`]
+  const effect = effectLabel(segment.effect)
+  if (effect) parts.push(effect)
+  if (segment.speed != null && segment.speed !== 1) parts.push(`${segment.speed}× speed`)
+  if (segment.reverse) parts.push('reversed')
+  if (segment.transition && segment.transition !== 'cut') parts.push(`${segment.transition} transition`)
+  return parts.join(' · ')
+}
+
 type Props = { suggest?: (prompt: string) => Promise<Style[]>; demo?: string }
 
 export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
   const [text, setText] = useState('')
-  const [source, setSource] = useState<Source | null>(null)
+  const [clips, setClips] = useState<Clip[]>([])
+  const [activeId, setActiveId] = useState<number | null>(null)
   const [state, setState] = useState<PlayerState>(EMPTY)
   const [muted, setMuted] = useState(false)
   const [styles, setStyles] = useState<Style[]>(STYLES.slice(0, 3))
@@ -245,18 +345,32 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
   const controls = useRef<Controls | null>(null)
   const stage = useRef<HTMLDivElement>(null)
   const glow = useRef<HTMLCanvasElement>(null)
-  const accent = style ? ACCENTS[style.slug] : BLUE
   const update = React.useCallback((patch: Partial<PlayerState>) => setState((s) => ({ ...s, ...patch })), [])
 
   const picker = useRef<HTMLInputElement>(null)
-  const localUrl = useRef('')
+  const inputRef = useRef<HTMLTextAreaElement>(null)
   const resultUrl = useRef('')
   const runRef = useRef(0)
-  // the File behind a local preview, so it can be uploaded for rendering/restyling
-  const [localFile, setLocalFile] = useState<File | null>(null)
+  const clipSeq = useRef(0)
+  const clipsRef = useRef<Clip[]>([])
+  clipsRef.current = clips
   const [job, setJob] = useState<Job | null>(null)
-  const [cutNote, setCutNote] = useState('')
   const [cuttingNow, setCuttingNow] = useState(false)
+  const [steps, setSteps] = useState<CutStep[]>([])
+  const stepsList = useRef<HTMLOListElement>(null)
+  // the "@..." the caret currently sits in, if any
+  const [mention, setMention] = useState<{ start: number; query: string; index: number } | null>(null)
+
+  const accent = style ? ACCENTS[style.slug] : BLUE
+  const active = clips.find((clip) => clip.id === activeId) ?? null
+  const source: Source | null = active ? { kind: active.kind, value: active.value, key: active.id } : null
+  // the File behind the active preview, so it can be uploaded for rendering/restyling
+  const localFile = active?.file ?? null
+  // a pasted direct link that isn't uploaded and isn't YouTube
+  const directUrl = active && active.kind === 'file' && !active.file && /^https?:\/\//i.test(active.value) ? active.value : ''
+  const busy = job?.status === 'rendering' || job?.status === 'transferring' || cuttingNow
+  const options = buildMentionOptions(clips, mention?.query ?? '')
+  const cutFailed = !cuttingNow && job?.kind === 'cut' && job.status === 'error'
 
   // previews stay in the browser until you render or restyle the clip
   const clearResult = () => {
@@ -266,20 +380,80 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
       resultUrl.current = ''
     }
     setJob(null)
-    setCutNote('')
     setCuttingNow(false)
+    setSteps([])
   }
 
-  const openFile = (file?: File) => {
-    if (!file) return
-    if (!file.type.startsWith('video/')) return setNote("That file isn't a video.")
-    URL.revokeObjectURL(localUrl.current)
-    localUrl.current = URL.createObjectURL(file)
-    setLocalFile(file)
+  const selectClip = (id: number) => {
+    if (id === activeId) return
+    if (!clips.some((clip) => clip.id === id)) return
     clearResult()
     setNote('')
     setState(EMPTY)
-    setSource({ kind: 'file', value: localUrl.current, key: Date.now() })
+    setActiveId(id)
+  }
+
+  const addFiles = (files: File[]) => {
+    const videos = files.filter(isVideoFile)
+    if (videos.length === 0) {
+      if (files.length) setNote("That file isn't a video.")
+      return
+    }
+    const room = MAX_CLIPS - clips.length
+    if (room <= 0) return setNote(`Up to ${MAX_CLIPS} clips can be edited at once.`)
+    const take = videos.slice(0, room)
+    const added: Clip[] = take.map((file) => ({
+      id: ++clipSeq.current,
+      kind: 'file',
+      value: URL.createObjectURL(file),
+      name: file.name,
+      file,
+    }))
+    clearResult()
+    setNote(videos.length > room ? `Up to ${MAX_CLIPS} clips can be edited at once.` : '')
+    setState(EMPTY)
+    setClips((prev) => [...prev, ...added])
+    setActiveId(added[added.length - 1].id)
+  }
+
+  const addLink = (link: Omit<Source, 'key'>) => {
+    const existing = clips.find((clip) => clip.kind === link.kind && clip.value === link.value)
+    if (existing) return selectClip(existing.id)
+    if (clips.length >= MAX_CLIPS) return setNote(`Up to ${MAX_CLIPS} clips can be edited at once.`)
+    let name = link.value
+    if (link.kind === 'youtube') {
+      name = `YouTube ${link.value}`
+    } else {
+      try {
+        const url = new URL(link.value)
+        const last = url.pathname.split('/').filter(Boolean).pop()
+        name = last ? decodeURIComponent(last) : url.hostname.replace(/^www\./, '')
+      } catch {
+        name = link.value
+      }
+    }
+    const clip: Clip = { id: ++clipSeq.current, kind: link.kind, value: link.value, name }
+    clearResult()
+    setNote('')
+    setState(EMPTY)
+    setClips((prev) => [...prev, clip])
+    setActiveId(clip.id)
+  }
+
+  const removeClip = (id: number) => {
+    const index = clips.findIndex((clip) => clip.id === id)
+    if (index < 0) return
+    const target = clips[index]
+    if (target.kind === 'file' && target.value.startsWith('blob:')) URL.revokeObjectURL(target.value)
+    const next = clips.filter((clip) => clip.id !== id)
+    setClips(next)
+    if (activeId === id) {
+      const neighbour = next[index] ?? next[index - 1] ?? null
+      clearResult()
+      setNote('')
+      setState(EMPTY)
+      setActiveId(neighbour ? neighbour.id : null)
+    }
   }
 
   // the bundled demo is served as a file too, so it can be rendered and restyled
@@ -289,7 +463,7 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
       const res = await fetch(demo)
       if (!res.ok) throw new Error()
       const blob = await res.blob()
-      openFile(new File([blob], demo.split('/').pop() || 'demo.webm', { type: blob.type || 'video/webm' }))
+      addFiles([new File([blob], demo.split('/').pop() || 'demo.webm', { type: blob.type || 'video/webm' })])
     } catch {
       setNote("Couldn't load the demo clip.")
     }
@@ -297,18 +471,88 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
 
   useEffect(() => {
     return () => {
-      URL.revokeObjectURL(localUrl.current)
+      for (const clip of clipsRef.current) {
+        if (clip.kind === 'file' && clip.value.startsWith('blob:')) URL.revokeObjectURL(clip.value)
+      }
       URL.revokeObjectURL(resultUrl.current)
     }
   }, [])
 
+  useEffect(() => {
+    const el = stepsList.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [steps])
+
+  // --- @mentions ------------------------------------------------------------
+
+  const detectMention = (el: HTMLTextAreaElement) => {
+    const caret = el.selectionStart ?? el.value.length
+    const before = el.value.slice(0, caret)
+    const match = /(^|\s)@([\w-]*)$/.exec(before)
+    if (!match) {
+      setMention(null)
+      return
+    }
+    const query = match[2]
+    const start = caret - query.length - 1
+    setMention((current) => (current && current.start === start && current.query === query ? current : { start, query, index: 0 }))
+  }
+
+  const pickMention = (option: MentionOption) => {
+    if (!mention) return
+    const el = inputRef.current
+    const end = el?.selectionStart ?? text.length
+    const next = `${text.slice(0, mention.start)}@${option.insert} ${text.slice(end)}`
+    const pos = mention.start + 1 + option.insert.length + 1
+    setText(next)
+    setMention(null)
+    requestAnimationFrame(() => {
+      const field = inputRef.current
+      if (!field) return
+      field.focus()
+      field.setSelectionRange(pos, pos)
+    })
+  }
+
+  const onInputChange = (event: React.ChangeEvent<HTMLTextAreaElement>) => {
+    setText(event.target.value)
+    detectMention(event.target)
+  }
+
+  const onInputClick = (event: React.MouseEvent<HTMLTextAreaElement>) => detectMention(event.currentTarget)
+
+  const onInputKeyUp = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) detectMention(event.currentTarget)
+  }
+
+  const onInputKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (!mention || options.length === 0) return
+    const total = options.length
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      const delta = event.key === 'ArrowDown' ? 1 : -1
+      setMention((m) => (m ? { ...m, index: (Math.min(m.index, total - 1) + delta + total) % total } : m))
+    } else if (event.key === 'Enter' || event.key === 'Tab') {
+      event.preventDefault()
+      pickMention(options[Math.min(mention.index, total - 1)])
+    } else if (event.key === 'Escape') {
+      event.preventDefault()
+      setMention(null)
+    }
+  }
+
+  const onInputBlur = () => setMention(null)
+
+  // --- render / restyle ------------------------------------------------------
+
   const runRender = async () => {
-    if (!localFile || !style || job?.status === 'rendering' || job?.status === 'transferring') return
+    if (!localFile || !style || busy) return
     const run = ++runRef.current
     if (resultUrl.current) {
       URL.revokeObjectURL(resultUrl.current)
       resultUrl.current = ''
     }
+    setSteps([])
     const slug = style.slug
     const name = style.name
     setJob({ kind: 'render', status: 'rendering' })
@@ -325,19 +569,20 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
   }
 
   const runTransfer = async () => {
-    if (job?.status === 'rendering' || job?.status === 'transferring') return
+    if (busy) return
     const typed = text.trim()
-    if (!localFile && !(source?.kind === 'file' && /^https?:\/\//i.test(source.value))) return
+    if (!localFile && !directUrl) return
     if (!style && !typed) return setNote('Pick a style or type what to change first.')
     const run = ++runRef.current
     if (resultUrl.current) {
       URL.revokeObjectURL(resultUrl.current)
       resultUrl.current = ''
     }
+    setSteps([])
     setNote('')
     setJob({ kind: 'transfer', status: 'transferring' })
     try {
-      const video = localFile ? await readAsDataUri(localFile) : source!.value
+      const video = localFile ? await readAsDataUri(localFile) : directUrl
       if (run !== runRef.current) return
       const result = await transferVideo({ video, style: style?.slug, prompt: typed || undefined })
       if (run !== runRef.current) return
@@ -349,40 +594,64 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
     }
   }
 
-  // the link the agent should fetch: uploaded files win, then direct URLs and YouTube links
-  const linkForCut = (() => {
-    if (localFile) return null
-    if (!source) return ''
-    if (source.kind === 'youtube') return `https://www.youtube.com/watch?v=${source.value}`
-    return /^https?:\/\//i.test(source.value) ? source.value : ''
-  })()
+  // --- the agent: cut, join and effect every clip you've added --------------
 
-  const runCut = async (instruction: string) => {
+  const runCut = async (instruction: string, reference?: string) => {
     const words = instruction.trim()
-    if (/^(rendering|transferring)$/.test(job?.status ?? '')) return
-    if (!localFile && !linkForCut) return setNote('Upload a clip or paste a video link first.')
-    if (!words) return setNote('Say where to cut, for example “0:05 to 0:12”.')
+    if (busy) return
+    if (clips.length === 0) return setNote('Upload a clip or paste a video link first.')
+    if (!words) return setNote('Say what to cut or edit, for example "0:05 to 0:12".')
     const run = ++runRef.current
     if (resultUrl.current) {
       URL.revokeObjectURL(resultUrl.current)
       resultUrl.current = ''
     }
     setNote('')
-    setCutNote('')
+    setSteps([])
     setCuttingNow(true)
     setJob({ kind: 'cut', status: 'cutting' })
+    const payload: CutClip[] = clips.map((clip) => {
+      if (clip.file) return { file: clip.file, name: clip.name }
+      const url = clip.kind === 'youtube' ? `https://www.youtube.com/watch?v=${clip.value}` : clip.value
+      return { url, name: clip.name }
+    })
     try {
-      const result = await cutVideo({ file: localFile, url: linkForCut ?? undefined, instruction: words })
+      const result = await cutVideo({
+        clips: payload,
+        instruction: words,
+        reference,
+        onProgress: (step) => {
+          if (run !== runRef.current) return
+          setSteps((prev) => {
+            const next = [...prev]
+            const lastIndex = next.length - 1
+            // keep one live "Rendering scene i of N" line instead of a new one per scene
+            if (step.scene != null && lastIndex >= 0 && next[lastIndex].scene != null) next[lastIndex] = step
+            else next.push(step)
+            return next.slice(-40)
+          })
+        },
+      })
       if (run !== runRef.current) return
       const url = URL.createObjectURL(result.blob)
       resultUrl.current = url
-      const ranges = result.segments.map((s) => `${formatTime(s.start)}–${formatTime(s.end)}`).join(', ')
+      const sceneCount = result.segments.length
+      const seconds = Math.round(result.output ?? result.duration)
+      const parts = [`${sceneCount} scene${sceneCount === 1 ? '' : 's'}`]
+      if (result.cuts?.length) parts.push(`matched ${result.cuts.length} cuts in the reference`)
+      else if (result.source === 'reference') parts.push('matched the reference rhythm')
+      parts.push(`${seconds}s`)
       setJob({
         kind: 'cut',
         status: 'cut',
-        detail: `${ranges} · ${Math.round(result.duration)}s source`,
+        detail: parts.join(' · '),
         url,
         download: 'clippity-cut.mp4',
+        segments: result.segments.map(describeSegment),
+        recipes: result.recipes?.slice(0, 4).map((recipe) => recipe.name),
+        shareUrl: result.shareUrl ?? result.boxUrl,
+        boxError: result.boxError,
+        boxSetupUrl: result.boxSetupUrl,
       })
     } catch (err) {
       if (run !== runRef.current) return
@@ -392,27 +661,58 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
     }
   }
 
-  // one box for everything: a link loads a clip, anything else asks for styles
+  const cancelCut = () => {
+    runRef.current += 1
+    setCuttingNow(false)
+    setJob((current) => (current?.kind === 'cut' && current.status === 'cutting' ? null : current))
+    setSteps([])
+  }
+
+  // the Clip button always asks the agent to edit, whatever is in the box
+  const handleClip = () => {
+    const trimmed = text.trim()
+    setMention(null)
+    setAgent(null)
+    if (!trimmed) {
+      if (clips.length === 0) setNote('Upload a clip or paste a video link first.')
+      else setNote('Tell the agent what to cut or edit, for example "0:05 to 0:12", or type @ to mention a clip or effect.')
+      inputRef.current?.focus()
+      return
+    }
+    const words = trimmed.split(/\s+/)
+    const link = words.length === 1 ? parseLink(words[0]) : null
+    if (link) {
+      setText('')
+      addLink(link)
+      return
+    }
+    const { instruction, reference } = splitReference(trimmed)
+    setText('')
+    void runCut(instruction, reference)
+  }
+
+  // one box for everything: a link adds a clip, an edit request goes to the agent, anything else asks for styles
   const send = async (prompt: string, effort: PromptEffort) => {
-    const words = prompt.trim().split(/\s+/)
+    const trimmed = prompt.trim()
+    const words = trimmed.split(/\s+/)
     const link = words.length === 1 ? parseLink(words[0]) : null
     setNote('')
+    setMention(null)
     if (link) {
       setAgent(null)
-      setLocalFile(null)
-      clearResult()
-      setState(EMPTY)
-      setSource({ ...link, key: Date.now() })
+      addLink(link)
       return
     }
-    // a sentence that names timestamps, with a clip already loaded, cuts that clip
-    const clock = /\b\d{1,2}:\d{2}\b/.test(prompt)
-    const cutting = /\b(cut|trim|clip|keep|remove|drop|skip|take|only|last|first)\b/i.test(prompt) && /\b\d+\s*(s|sec|secs|seconds?|min|mins|minutes?)\b/i.test(prompt)
-    if (source && (clock || cutting)) {
-      setCutNote(prompt)
-      void runCut(prompt)
-      return
+    if (clips.length > 0) {
+      const { instruction, reference } = splitReference(trimmed)
+      const combining = clips.length > 1 && /\b(clips|videos|combine|join|together|merge|both|all)\b/i.test(instruction)
+      if (reference || wantsCut(instruction) || combining) {
+        setAgent(null)
+        void runCut(instruction, reference)
+        return
+      }
     }
+    setSteps([])
     lastPrompt.current = prompt
     setAgent({ state: 'thinking', label: 'Finding styles' })
     try {
@@ -431,14 +731,50 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
   const ready = state.ready && !state.error
   const seekable = ready && state.duration > 0
   // live looks only on direct files, so nothing is drawn over YouTube's player
-  const live = ready && source?.kind === 'file'
-  const Player = source?.kind === 'youtube' ? YouTubePlayer : FilePlayer
-  const hint = state.error || note || (style && source?.kind === 'youtube' ? 'Live looks work on direct video files only.' : '')
-  const busy = job?.status === 'rendering' || job?.status === 'transferring' || cuttingNow
-  const canTransfer = Boolean(localFile) || (source?.kind === 'file' && /^https?:\/\//i.test(source.value))
+  // the finished edit plays in the stage in place of the source clip
+  const shown = job?.url && (job.status === 'rendered' || job.status === 'transferred' || job.status === 'cut') ? job.url : ''
+  const live = ready && active?.kind === 'file' && !shown
+  const Player = active?.kind === 'youtube' ? YouTubePlayer : FilePlayer
+  const hint = state.error || note || (style && active?.kind === 'youtube' ? 'Live looks work on direct video files only.' : '')
+  const canTransfer = Boolean(localFile) || Boolean(directUrl)
   const canRender = Boolean(localFile && style) && !busy
   const canRestyle = canTransfer && Boolean(style || text.trim()) && !busy
-  const canCut = Boolean(localFile || linkForCut) && !busy
+
+  const mentionRows: React.ReactNode[] = []
+  let mentionGroup = ''
+  options.forEach((option, i) => {
+    if (option.group !== mentionGroup) {
+      mentionGroup = option.group
+      mentionRows.push(
+        <li key={`group-${mentionGroup}`} role="presentation" className="px-3 pt-2 pb-1 text-[11px] font-semibold tracking-wide text-[#868593] uppercase">
+          {mentionGroup}
+        </li>,
+      )
+    }
+    const on = i === Math.min(mention?.index ?? 0, options.length - 1)
+    mentionRows.push(
+      <li key={option.key} role="presentation">
+        <button
+          type="button"
+          role="option"
+          aria-selected={on}
+          tabIndex={-1}
+          onMouseDown={(event) => {
+            event.preventDefault()
+            pickMention(option)
+          }}
+          onMouseEnter={() => setMention((m) => (m ? { ...m, index: i } : m))}
+          className={cn(
+            'flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[13px] font-semibold',
+            on ? 'bg-black text-white dark:bg-white dark:text-black' : 'text-black dark:text-white',
+          )}
+        >
+          <span className="shrink-0">{option.label}</span>
+          <span className="truncate text-[11px] font-medium opacity-60">{option.detail}</span>
+        </button>
+      </li>,
+    )
+  })
 
   return (
     <MotionConfig reducedMotion="user">
@@ -471,14 +807,22 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
             onDragOver={(e) => e.preventDefault()}
             onDrop={(e) => {
               e.preventDefault()
-              openFile(e.dataTransfer.files[0])
+              addFiles(Array.from(e.dataTransfer.files))
             }}
             className="relative aspect-video overflow-hidden rounded-[32px] border border-black/[0.08] bg-[#F4F4F9] dark:border-white/10 dark:bg-[#0f0f0f]"
           >
-            {source && !state.error && (
-              <div className={`h-full w-full bg-black transition-opacity duration-500 ${state.ready ? 'opacity-100' : 'opacity-0'}`}>
-                <Player key={source.key} id={source.value} muted={muted} controls={controls} update={update} />
-              </div>
+            {shown ? (
+              <motion.div key="result" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.35 }} className="h-full w-full bg-black">
+                <video key={shown} src={shown} controls playsInline className="h-full w-full object-contain" />
+              </motion.div>
+            ) : (
+              <>
+                {source && !state.error && (
+                  <div className={`h-full w-full bg-black transition-opacity duration-500 ${state.ready ? 'opacity-100' : 'opacity-0'}`}>
+                    <Player key={source.key} id={source.value} muted={muted} controls={controls} update={update} />
+                  </div>
+                )}
+              </>
             )}
             {live && <FxCanvas stage={stage} glow={glow} slug={style?.slug} />}
             {/* a burst of the style's colour each time you switch */}
@@ -493,7 +837,7 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
               />
             )}
             <AnimatePresence>
-              {!ready && (
+              {!ready && !shown && (
                 <motion.div
                   key="empty"
                   className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 sm:gap-4"
@@ -507,8 +851,8 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
                       <FluidOrb size={128} color={accent} className="shadow-[0_24px_60px_-12px_var(--accent)]" />
                     </div>
                   </motion.div>
-                  <Hint text={state.error ? 'Nothing to preview' : source ? 'Loading your clip' : 'Drop a clip here or paste a link'} className="text-sm" />
-                  {!source && (
+                  <Hint text={state.error ? 'Nothing to preview' : active ? 'Loading your clip' : 'Drop clips here or paste a link'} className="text-sm" />
+                  {!active && (
                     <div className="pointer-events-auto flex gap-2">
                       <motion.button type="button" whileHover={{ scale: 1.05 }} whileTap={{ scale: 0.92 }} transition={TAP} onClick={() => picker.current?.click()} className="cursor-pointer rounded-full bg-black px-4 py-1.5 text-[13px] font-semibold text-white dark:bg-white dark:text-black">
                         Upload a clip
@@ -526,6 +870,44 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
           </motion.div>
         </div>
 
+        {/* the clips in this edit, in the order the agent receives them */}
+        {clips.length > 0 && (
+          <div className="flex flex-wrap items-center justify-center gap-1.5" role="group" aria-label="Clips in this edit">
+            {clips.map((clip, i) => {
+              const on = clip.id === activeId
+              return (
+                <div
+                  key={clip.id}
+                  className={cn(
+                    'flex max-w-full items-center rounded-full text-xs font-semibold transition-colors',
+                    on ? 'bg-black text-white dark:bg-white dark:text-black' : 'bg-[#F4F4F9] text-black/70 hover:text-black dark:bg-[#1C1C1C] dark:text-white/70 dark:hover:text-white',
+                  )}
+                >
+                  <button type="button" onClick={() => selectClip(clip.id)} aria-pressed={on} title={`Preview ${clip.name}`} className="flex min-w-0 cursor-pointer items-center gap-1.5 rounded-full py-1.5 pr-1 pl-3">
+                    <span className={cn('grid size-4 shrink-0 place-items-center rounded-full text-[10px] font-bold', on ? 'bg-white/20 dark:bg-black/10' : 'bg-black/[0.06] dark:bg-white/10')}>{i + 1}</span>
+                    <span className="max-w-[130px] truncate">{clip.name}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => removeClip(clip.id)}
+                    aria-label={`Remove clip ${i + 1}`}
+                    title={`Remove clip ${i + 1}`}
+                    className={cn(
+                      'mr-1 grid size-5 shrink-0 cursor-pointer place-items-center rounded-full transition-colors',
+                      on ? 'hover:bg-white/20 dark:hover:bg-black/10' : 'hover:bg-black/[0.08] dark:hover:bg-white/10',
+                    )}
+                  >
+                    <svg viewBox="0 0 24 24" className="size-3" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" aria-hidden="true">
+                      <path d="M6 6l12 12M18 6 6 18" />
+                    </svg>
+                  </button>
+                </div>
+              )
+            })}
+          </div>
+        )}
+
+        {!shown && (
         <div className="flex items-center gap-3 rounded-[28px] bg-[#F4F4F9] py-1 pr-2 pl-2 dark:bg-[#1C1C1C]">
           <motion.button
             type="button"
@@ -564,6 +946,7 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
             <Icon name={muted ? 'muted' : 'sound'} d={muted ? 'M4 9h4l5-4v14l-5-4H4zM17 9.5l5 5M22 9.5l-5 5' : 'M4 9h4l5-4v14l-5-4H4zM17 9a4.5 4.5 0 0 1 0 6M19.5 6.5a8 8 0 0 1 0 11'} />
           </motion.button>
         </div>
+        )}
 
         <Hint text={hint} role={state.error ? 'alert' : 'status'} className="text-center text-[#F2552C]" />
 
@@ -604,34 +987,6 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
           </motion.button>
         </div>
 
-        {/* timestamp cutting: tell it where to cut, get that range back as an MP4 */}
-        <form
-          className="flex items-center gap-2 rounded-full bg-[#F4F4F9] py-1 pr-1 pl-4 dark:bg-[#1C1C1C]"
-          onSubmit={(e) => {
-            e.preventDefault()
-            void runCut(cutNote)
-          }}
-        >
-          <input
-            value={cutNote}
-            onChange={(e) => setCutNote(e.target.value)}
-            aria-label="Where to cut"
-            placeholder="Cut from 0:05 to 0:12"
-            className="min-w-0 flex-1 bg-transparent py-2 text-[13px] font-medium text-black outline-none placeholder:text-[#868593] dark:text-white"
-          />
-          <motion.button
-            type="submit"
-            disabled={!canCut}
-            whileHover={canCut ? { scale: 1.04 } : undefined}
-            whileTap={canCut ? { scale: 0.94 } : undefined}
-            transition={TAP}
-            title={!localFile && !linkForCut ? 'Upload a clip or paste a link first' : 'Cut the clip to the timestamps you name'}
-            className="shrink-0 cursor-pointer rounded-full bg-[#FC087D] px-4 py-2 text-[13px] font-semibold text-white disabled:cursor-default disabled:opacity-35"
-          >
-            {cuttingNow ? 'Cutting…' : 'Cut by timestamps'}
-          </motion.button>
-        </form>
-
         <div className="flex min-h-6 flex-col items-center gap-1">
           <AnimatePresence initial={false}>
             {job && (
@@ -655,12 +1010,24 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
           </AnimatePresence>
         </div>
 
+        {/* the finished edit is shown above, in the stage, so the room doesn't stretch */}
         {job?.url && (job.status === 'rendered' || job.status === 'transferred' || job.status === 'cut') && (
           <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={SWAP} className="space-y-2">
-            <div className="relative aspect-video overflow-hidden rounded-[28px] border border-black/[0.08] bg-black dark:border-white/10">
-              <video key={job.url} src={job.url} controls playsInline className="h-full w-full object-contain" />
-            </div>
-            <div className="flex justify-center">
+            {job.kind === 'cut' && job.segments && job.segments.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap justify-center gap-1.5">
+                  {job.segments.map((line, i) => (
+                    <span key={`${i}-${line}`} className="rounded-full bg-[#F4F4F9] px-2.5 py-1 text-[11px] font-semibold text-black/70 dark:bg-[#1C1C1C] dark:text-white/70">
+                      {line}
+                    </span>
+                  ))}
+                </div>
+                {job.recipes && job.recipes.length > 0 && (
+                  <p className="text-center text-[11px] leading-relaxed text-[#868593]">Style library: {job.recipes.join(', ')}</p>
+                )}
+              </div>
+            )}
+            <div className="flex flex-wrap items-center justify-center gap-2">
               <a
                 href={job.url}
                 download={job.download}
@@ -670,7 +1037,22 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
               >
                 {job.download ? 'Download MP4' : 'Open MP4'}
               </a>
+              {job.kind === 'cut' && job.shareUrl && (
+                <a href={job.shareUrl} target="_blank" rel="noreferrer" className="rounded-full bg-[#1A73F2] px-4 py-1.5 text-[13px] font-semibold text-white">
+                  Open in Box
+                </a>
+              )}
             </div>
+            {job.kind === 'cut' && !job.shareUrl && (job.boxSetupUrl || job.boxError) && (
+              <p className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-center text-[11px] leading-relaxed text-[#868593]">
+                {job.boxSetupUrl && (
+                  <a href={job.boxSetupUrl} target="_blank" rel="noreferrer" className="font-semibold underline decoration-dotted underline-offset-2 hover:text-black dark:hover:text-white">
+                    Connect Box for share links
+                  </a>
+                )}
+                {job.boxError && <span>{job.boxSetupUrl ? `· ${job.boxError}` : `Box: ${job.boxError}`}</span>}
+              </p>
+            )}
           </motion.div>
         )}
 
@@ -684,19 +1066,152 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
           </AnimatePresence>
         </div>
 
+        {/* what the agent is doing, line by line, with a cursor on the live step */}
+        {steps.length > 0 && (
+          <motion.div
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={SWAP}
+            className="rounded-[20px] border border-black/[0.08] bg-white/80 p-3 dark:border-white/10 dark:bg-[#141414]"
+          >
+            <div className="mb-2 flex items-center justify-between gap-2 px-1">
+              <span className="flex items-center gap-2 text-[11px] font-semibold tracking-wide text-[#868593] uppercase">
+                <motion.span
+                  aria-hidden
+                  className={cn('size-1.5 rounded-full', cuttingNow ? 'bg-[#FC087D]' : cutFailed ? 'bg-[#F2552C]' : 'bg-emerald-500')}
+                  animate={cuttingNow ? { opacity: [1, 0.25, 1] } : { opacity: 1 }}
+                  transition={cuttingNow ? { duration: 1, repeat: Infinity, ease: 'easeInOut' } : undefined}
+                />
+                {cuttingNow ? 'Agent at work' : cutFailed ? 'Agent stopped' : 'Agent finished'}
+              </span>
+              {cuttingNow && <span className="text-[11px] font-medium text-[#868593]">Press stop to cancel</span>}
+            </div>
+            <ol ref={stepsList} aria-live="polite" aria-label="Agent steps" className="max-h-48 space-y-1.5 overflow-y-auto px-1">
+              {steps.map((step, i) => {
+                const live = cuttingNow && i === steps.length - 1
+                const dead = cutFailed && i === steps.length - 1
+                return (
+                  <motion.li
+                    key={`${i}-${step.label}`}
+                    initial={{ opacity: 0, y: 4 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={TAP}
+                    className={cn(
+                      'flex items-start gap-2 text-[12px] leading-snug',
+                      live ? 'font-semibold text-black dark:text-white' : dead ? 'font-medium text-[#F2552C]' : 'text-[#868593]',
+                    )}
+                  >
+                    <span className="mt-[1px] grid size-4 shrink-0 place-items-center" aria-hidden>
+                      {live ? (
+                        <motion.svg
+                          viewBox="0 0 24 24"
+                          className="size-4 text-[#FC087D] drop-shadow-[0_2px_6px_rgba(252,8,125,0.45)]"
+                          fill="currentColor"
+                          animate={{ x: [0, 2, 0], y: [0, -2, 0] }}
+                          transition={{ duration: 0.9, repeat: Infinity, ease: 'easeInOut' }}
+                        >
+                          <path d="M5 3.5 19 11l-6.2 1.6L10.6 19z" />
+                        </motion.svg>
+                      ) : dead ? (
+                        <svg viewBox="0 0 24 24" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round">
+                          <path d="M6 6l12 12M18 6 6 18" />
+                        </svg>
+                      ) : (
+                        <motion.svg viewBox="0 0 24 24" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" initial={{ scale: 0.4, opacity: 0 }} animate={{ scale: 1, opacity: 1 }}>
+                          <path d="m5 12.5 4.2 4.2L19 7" />
+                        </motion.svg>
+                      )}
+                    </span>
+                    <span className="min-w-0 flex-1 break-words">
+                      {step.label}
+                      {live && (
+                        <span className="ml-1.5 inline-flex items-center gap-[3px] align-middle" aria-hidden>
+                          {[0, 1, 2].map((dot) => (
+                            <motion.span
+                              key={dot}
+                              className="size-1 rounded-full bg-current"
+                              animate={{ opacity: [0.2, 1, 0.2] }}
+                              transition={{ duration: 0.9, repeat: Infinity, delay: dot * 0.15 }}
+                            />
+                          ))}
+                        </span>
+                      )}
+                    </span>
+                  </motion.li>
+                )
+              })}
+            </ol>
+          </motion.div>
+        )}
+
         <PromptBox
           className="w-full"
           value={text}
           onValueChange={setText}
           onSubmit={send}
+          status={cuttingNow ? 'streaming' : 'idle'}
+          onStop={cancelCut}
           efforts={EFFORTS}
           hint="Hold for more styles"
-          placeholder={['Paste a video link', 'Make it feel retro', 'Cut from 0:05 to 0:12', 'Dreamy and minimal']}
-          inputProps={{ 'aria-label': 'Link or style' }}
+          placeholder={['Paste a video link', 'Cut from 0:05 to 0:12', 'Make a montage with @clip1 and @clip2', 'Make @clip1 look like this https://…', 'Make it feel retro']}
+          inputRef={inputRef}
+          inputProps={{
+            'aria-label': 'Link, edit or style',
+            'aria-expanded': Boolean(mention && options.length > 0),
+            'aria-controls': 'clippity-mentions',
+            onChange: onInputChange,
+            onClick: onInputClick,
+            onKeyDown: onInputKeyDown,
+            onKeyUp: onInputKeyUp,
+            onBlur: onInputBlur,
+          }}
           actions={
-            <motion.button type="button" aria-label="Upload a clip" whileTap={{ scale: 0.88 }} transition={TAP} onClick={() => picker.current?.click()} className="grid size-9 cursor-pointer place-items-center rounded-full bg-black/[0.06] text-xl text-[#868593] hover:text-black dark:bg-white/[0.08] dark:hover:text-white">
-              +
-            </motion.button>
+            <>
+              <motion.button
+                type="button"
+                aria-label="Clip with the agent"
+                title="Clip & edit with the agent"
+                whileTap={{ scale: 0.92 }}
+                transition={TAP}
+                onClick={handleClip}
+                disabled={cuttingNow}
+                className="flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-[#FC087D] px-3 text-[13px] font-semibold text-white shadow-[0_6px_18px_-8px_#FC087D] disabled:cursor-default disabled:opacity-35"
+              >
+                <svg viewBox="0 0 24 24" className="size-4" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <circle cx="6" cy="6" r="3" />
+                  <circle cx="6" cy="18" r="3" />
+                  <path d="M20 4 8.12 15.88M14.47 14.48 20 20M8.12 8.12 12 12" />
+                </svg>
+                {cuttingNow ? 'Clipping…' : 'Clip'}
+              </motion.button>
+              <motion.button
+                type="button"
+                aria-label="Add a clip"
+                title="Add another clip"
+                whileTap={{ scale: 0.88 }}
+                transition={TAP}
+                onClick={() => picker.current?.click()}
+                className="grid size-9 shrink-0 cursor-pointer place-items-center rounded-full bg-black/[0.06] text-xl leading-none text-[#868593] hover:text-black dark:bg-white/[0.08] dark:hover:text-white"
+              >
+                +
+              </motion.button>
+              <AnimatePresence>
+                {mention && options.length > 0 && (
+                  <motion.ul
+                    id="clippity-mentions"
+                    role="listbox"
+                    aria-label="Mention a clip or effect"
+                    initial={{ opacity: 0, y: 6, scale: 0.98 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: 4, scale: 0.98 }}
+                    transition={TAP}
+                    className="absolute bottom-full left-2 z-30 mb-2 max-h-60 w-72 max-w-[calc(100%-1rem)] overflow-y-auto rounded-2xl border border-black/[0.08] bg-white p-1 shadow-[0_18px_50px_-12px_rgba(0,0,0,0.35)] dark:border-white/10 dark:bg-[#1c1c1c]"
+                  >
+                    {mentionRows}
+                  </motion.ul>
+                )}
+              </AnimatePresence>
+            </>
           }
         />
 
@@ -704,9 +1219,10 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
           ref={picker}
           type="file"
           accept="video/*"
+          multiple
           hidden
           onChange={(e) => {
-            openFile(e.target.files?.[0])
+            addFiles(Array.from(e.target.files ?? []))
             e.target.value = ''
           }}
         />

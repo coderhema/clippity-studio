@@ -106,46 +106,165 @@ export async function renderVideo(file: File, slug: string): Promise<Blob> {
   return res.blob()
 }
 
-export type CutSegment = { start: number; end: number }
+/** One source clip for the agent: an uploaded File or a link it fetches itself. */
+export type CutClip = { file?: File | null; url?: string; name?: string }
+
+export type CutSegment = {
+  /** Index into the clips sent, in order (0-based). */
+  source: number
+  start: number
+  end: number
+  effect?: string
+  speed?: number
+  reverse?: boolean
+  transition?: string
+}
+
+export type CutRecipe = { slug: string; name: string; summary: string; score?: number }
+
 export type CutResult = {
   blob: Blob
-  /** Source ranges (seconds) that were kept, in playing order. */
+  /** Scenes that were rendered, in playing order. */
   segments: CutSegment[]
-  /** Source length in seconds. */
+  /** Length of all source footage in seconds. */
   duration: number
-  /** How the ranges were decided: deterministic timestamp parser or the model. */
-  source: 'parser' | 'model'
+  /** How the edit was planned: parser, reference rhythm or the model. */
+  source: 'parser' | 'model' | 'reference'
+  clips: { index: number; name: string; duration: number; width: number; height: number }[]
+  /** Cut points detected in the reference video, if one was matched. */
+  cuts?: number[]
+  /** Length of the finished edit in seconds. */
+  output?: number
+  /** Clipping techniques recalled from the style library. */
+  recipes?: CutRecipe[]
+  /** Box share link when the edit was stored there. */
+  shareUrl?: string
+  boxUrl?: string
+  boxError?: string
+  boxSetupUrl?: string
+}
+
+/** A progress line streamed by the agent while it works. */
+export type CutStep = { label: string; clip?: number; scene?: number; scenes?: number; recipes?: number; offline?: boolean }
+
+type CutEvent =
+  | ({ type: 'step' } & CutStep)
+  | ({ type: 'result' } & Record<string, unknown>)
+  | { type: 'error'; error?: string; status?: number }
+
+function base64ToBlob(b64: string, type: string): Blob {
+  const bin = atob(b64)
+  const bytes = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+  return new Blob([bytes], { type })
+}
+
+function toResult(ev: Record<string, unknown>): CutResult {
+  const boxUrl = typeof ev.boxUrl === 'string' ? ev.boxUrl : typeof ev.downloadUrl === 'string' ? ev.downloadUrl : undefined
+  return {
+    blob: base64ToBlob(String(ev.mp4 ?? ''), typeof ev.mime === 'string' ? ev.mime : 'video/mp4'),
+    segments: Array.isArray(ev.segments) ? (ev.segments as CutSegment[]) : [],
+    duration: Number(ev.duration ?? 0),
+    source: ev.source === 'model' ? 'model' : ev.source === 'reference' ? 'reference' : 'parser',
+    clips: Array.isArray(ev.clips) ? (ev.clips as CutResult['clips']) : [],
+    cuts: Array.isArray(ev.cuts) ? (ev.cuts as number[]) : undefined,
+    output: typeof ev.output === 'number' ? ev.output : undefined,
+    recipes: Array.isArray(ev.recipes) ? (ev.recipes as CutRecipe[]) : undefined,
+    shareUrl: typeof ev.shareUrl === 'string' ? ev.shareUrl : undefined,
+    boxUrl,
+    boxError: typeof ev.boxError === 'string' ? ev.boxError : undefined,
+    boxSetupUrl: typeof ev.boxSetupUrl === 'string' ? ev.boxSetupUrl : undefined,
+  }
 }
 
 /**
- * Cut a clip to the timestamps named in `instruction`. `file` wins over `url`;
- * with neither, the already-loaded link is sent. Throws AgentError with the
- * server's message (e.g. a site that blocks server downloads).
+ * Hand the agent one or more clips and an instruction. Uploads are sent in
+ * order (multipart), links as JSON. The agent streams NDJSON: `step` lines
+ * feed `onProgress` (so the UI can show what it is doing), the final `result`
+ * carries the finished MP4 as base64. Throws AgentError with the server's
+ * message on failure.
  */
-export async function cutVideo(input: { file?: File | null; url?: string; instruction: string }): Promise<CutResult> {
+export async function cutVideo(input: {
+  clips: CutClip[]
+  instruction: string
+  reference?: string
+  onProgress?: (step: CutStep) => void
+}): Promise<CutResult> {
   const base = agentUrl()
+  const { clips, instruction, reference, onProgress } = input
   let res: Response
   try {
-    if (input.file) {
+    if (clips.some((clip) => clip.file)) {
       const form = new FormData()
-      form.append('file', input.file, input.file.name || 'clip')
-      form.append('instruction', input.instruction)
+      // repeated "clip" fields preserve the caller's order of uploads and links
+      for (const clip of clips) {
+        if (clip.file) form.append('clip', clip.file, clip.name || clip.file.name || 'clip')
+        else if (clip.url) form.append('clip', clip.url)
+      }
+      form.append('instruction', instruction)
+      if (reference) form.append('reference', reference)
       res = await fetch(`${base}/cut`, { method: 'POST', body: form })
     } else {
       res = await fetch(`${base}/cut`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ url: input.url, instruction: input.instruction }),
+        body: JSON.stringify({
+          clips: clips.map((clip) => ({ url: clip.url, name: clip.name })),
+          ...(reference ? { reference } : {}),
+          instruction,
+        }),
       })
     }
   } catch {
     throw new AgentError("Couldn't reach the agent. Check your connection.", 0)
   }
   if (!res.ok) throw await readError(res, 'The cut failed.')
-  const segments = JSON.parse(res.headers.get('x-cut-segments') || '[]') as CutSegment[]
-  const duration = Number(res.headers.get('x-cut-duration') || 0)
-  const source = res.headers.get('x-cut-source') === 'model' ? 'model' : 'parser'
-  return { blob: await res.blob(), segments, duration, source }
+
+  const type = res.headers.get('content-type') || ''
+  if (type.includes('application/json')) {
+    const json = (await res.json()) as Record<string, unknown>
+    if (json.type === 'error' || json.error) throw new AgentError(String(json.error || 'The cut failed.'), Number(json.status) || 422)
+    return toResult(json)
+  }
+  if (!res.body) throw new AgentError('The agent returned an empty response.', 500)
+
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  const handle = (line: string) => {
+    const trimmed = line.trim()
+    if (!trimmed) return undefined
+    let ev: CutEvent
+    try {
+      ev = JSON.parse(trimmed) as CutEvent
+    } catch {
+      return undefined
+    }
+    if (ev.type === 'step') {
+      onProgress?.(ev)
+      return undefined
+    }
+    if (ev.type === 'error') throw new AgentError(ev.error || 'The cut failed.', ev.status ?? 422)
+    if (ev.type === 'result') return toResult(ev as unknown as Record<string, unknown>)
+    return undefined
+  }
+
+  let result: CutResult | undefined
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    let nl = buffer.indexOf('\n')
+    while (nl >= 0) {
+      result = handle(buffer.slice(0, nl)) ?? result
+      buffer = buffer.slice(nl + 1)
+      nl = buffer.indexOf('\n')
+    }
+  }
+  buffer += decoder.decode()
+  if (buffer.trim()) result = handle(buffer) ?? result
+  if (!result) throw new AgentError('The agent stopped before the edit was finished. Try again.', 502)
+  return result
 }
 
 /**
