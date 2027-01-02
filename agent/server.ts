@@ -47,6 +47,8 @@ app.get('/health', (c) =>
 
 const VALID_SLUGS = new Set(STYLES.map((s) => s.slug))
 const MAX_UPLOAD_LABEL = `${Math.round(MAX_UPLOAD_BYTES / (1024 * 1024))} MB`
+// How often the /cut NDJSON stream sends a keep-alive `ping` line.
+const HEARTBEAT_MS = Math.max(2000, Number(process.env.CUT_HEARTBEAT_MS || 8000) || 8000)
 const TOO_LARGE = `That clip is too large. Keep uploads under ${MAX_UPLOAD_LABEL}.`
 const TEMP_EXT = /^\.[a-z0-9]{1,5}$/i
 // Base64 inflates the clip by a third; the extracted frame is far smaller.
@@ -237,6 +239,17 @@ app.post('/cut', async (c) => {
     }
     const step = (label: string, extra: Record<string, unknown> = {}) => emit({ type: 'step', label, ...extra })
 
+    // Mobile networks and proxies cut idle streams. A tiny ping line every few
+    // seconds keeps bytes flowing while ffmpeg/model calls run; the client
+    // ignores `ping` events.
+    const started = Date.now()
+    const heartbeat = setInterval(() => {
+      void emit({ type: 'ping', t: Date.now() - started })
+    }, HEARTBEAT_MS)
+    s.onAbort(() => {
+      console.warn(`cut stream: client disconnected after ${Math.round((Date.now() - started) / 1000)}s — keeping the render alive for a retry`)
+    })
+
     const dir = await mkdtemp(join(tmpdir(), 'clippity-cut-'))
     try {
       const paths: string[] = []
@@ -410,6 +423,7 @@ app.post('/cut', async (c) => {
         await emit({ type: 'error', error: 'The cut failed on the video service.', status: 500 })
       }
     } finally {
+      clearInterval(heartbeat)
       await rm(dir, { recursive: true, force: true }).catch(() => {})
     }
   })

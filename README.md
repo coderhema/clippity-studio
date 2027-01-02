@@ -174,6 +174,16 @@ calls its own origin, which is the same sprite URL.
     Stored edits can be played or downloaded through the agent's `GET /box/:id`
     proxy. Failures are reported as `boxError` and never fail the edit. With
     Box not connected the result includes `boxSetupUrl`.
+  - **Keep-alive.** While `/cut` works (planning, rendering scene by scene) the
+    NDJSON stream emits `{ "type": "ping", "t": <ms> }` every `CUT_HEARTBEAT_MS`
+    (default `8000`, minimum `2000`) so mobile networks and proxies do not close
+    an idle connection. Clients ignore `ping` lines. If the client disconnects,
+    the server logs it and still finishes the render, so a retry can reuse it.
+  - **Error handling on the client.** `/cut`, `/render`, `/transfer` and the
+    `/health` probe check the response content type. A gateway, wake page or
+    captive portal that answers with HTML is never shown raw or fed to
+    `<video>`; the editor instead says the host sent a web page instead of a
+    result (with the HTTP status and a hint when it asked for a sign-in).
   - Limits: `CUT_MAX_SECONDS` (90 per source), `CUT_DOWNLOAD_MB` (150), one side
     capped at `RENDER_MAX_SIDE` (1280). **YouTube note:** YouTube blocks
     datacenter IPs ("Sign in to confirm you're not a bot"), so on the sprite
@@ -269,6 +279,7 @@ through the Sprites connector gateway. The service only needs the gateway bases:
 | `TRANSFER_FRAME_SIDE` / `TRANSFER_FRAME_TIMEOUT_MS` | `768` / `30000` | size cap and ffmpeg time limit for the starting frame |
 | `FFMPEG_PATH` / `FFPROBE_PATH` | `ffmpeg` / `ffprobe` | binaries used by `/render` and frame capture |
 | `MAX_UPLOAD_MB` | `80` | upload cap for `/render` |
+| `CUT_HEARTBEAT_MS` | `8000` | interval between keep-alive `ping` lines on the `/cut` stream (min `2000`) |
 | `RENDER_MAX_SIDE` / `RENDER_MAX_SECONDS` | `1280` / `30` | render size and length caps |
 | `RENDER_TIMEOUT_MS` | `120000` | ffmpeg time limit for render |
 

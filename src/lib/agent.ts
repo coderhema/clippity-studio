@@ -29,6 +29,21 @@ export class AgentError extends Error {
   }
 }
 
+/** Gateways, captive portals and auth pages answer with HTML, never with an edit. */
+function looksLikeHtml(text: string): boolean {
+  return /^\s*<(?:!doctype\s+html|html[\s>]|head[\s>]|body[\s>]|!doctype)/i.test(text)
+}
+
+/** Message for when the host/proxy sends a web page where the agent's answer should be. */
+function htmlInsteadOfResult(status: number): AgentError {
+  const code = status >= 400 ? ` (HTTP ${status})` : ''
+  const hint =
+    status === 401 || status === 403
+      ? 'Something between your browser and the agent asked for a sign-in'
+      : 'It is probably waking up, restarting or briefly unreachable'
+  return new AgentError(`The agent's host sent back a web page instead of a result${code}. ${hint} — wait a few seconds and try again, and check your connection.`, status)
+}
+
 async function readError(res: Response, fallback: string): Promise<AgentError> {
   const text = await res.text().catch(() => '')
   try {
@@ -37,12 +52,15 @@ async function readError(res: Response, fallback: string): Promise<AgentError> {
     const setupUrl = typeof json.setupUrl === 'string' ? json.setupUrl : undefined
     return new AgentError(message, res.status, setupUrl)
   } catch {
-    return new AgentError(text.trim().slice(0, 300) || fallback, res.status)
+    // Never surface raw HTML (gateway/auth/proxy error pages) to the visitor.
+    if (looksLikeHtml(text)) return htmlInsteadOfResult(res.status)
+    const plain = text.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim()
+    return new AgentError(plain.slice(0, 300) || fallback, res.status)
   }
 }
 
 export function agentUrl(): string {
-  const fromEnv = import.meta.env.VITE_AGENT_URL as string | undefined
+  const fromEnv = import.meta.env?.VITE_AGENT_URL as string | undefined
   if (fromEnv) return fromEnv.replace(/\/$/, '')
   // No override: in dev the Vite proxy forwards /suggest to the agent; in a
   // static build without a backend, the same-origin path just 404s and we fall
@@ -75,7 +93,12 @@ async function unreachable(base: string, action: string): Promise<AgentError> {
   let reachable = false
   try {
     const res = await fetch(`${base}/health`, { signal: AbortSignal.timeout(5000), cache: 'no-store' })
-    reachable = res.ok
+    // Only the agent's own JSON counts — a gateway HTML page can also be a 200.
+    const type = res.headers.get('content-type') || ''
+    if (res.ok && type.includes('application/json')) {
+      const json = (await res.json().catch(() => null)) as { ok?: unknown; service?: unknown } | null
+      reachable = json?.ok === true && json?.service === 'clippity-agent'
+    }
   } catch {
     reachable = false
   }
@@ -147,6 +170,14 @@ export async function renderVideo(file: File, slug: string): Promise<Blob> {
     throw await unreachable(base, 'rendering')
   }
   if (!res.ok) throw await readError(res, 'The render failed.')
+  const type = res.headers.get('content-type') || ''
+  if (!type.startsWith('video/') && !type.startsWith('application/octet-stream')) {
+    // 200 with an HTML body means something in front of the agent answered
+    // (wake/restart page, captive portal) — never feed a web page to <video>.
+    const text = await res.text().catch(() => '')
+    if (looksLikeHtml(text)) throw htmlInsteadOfResult(res.status)
+    throw new AgentError('The agent answered with something other than a video. Try again in a moment.', res.status || 502)
+  }
   return res.blob()
 }
 
@@ -219,6 +250,7 @@ export type CutStep = {
 
 type CutEvent =
   | ({ type: 'step' } & CutStep)
+  | { type: 'ping'; t?: number }
   | ({ type: 'result' } & Record<string, unknown>)
   | { type: 'error'; error?: string; status?: number }
 
@@ -319,11 +351,17 @@ export async function cutVideo(input: {
     if (json.type === 'error' || json.error) throw new AgentError(String(json.error || 'The cut failed.'), Number(json.status) || 422)
     return toResult(json)
   }
+  if (type.includes('text/html')) {
+    // 200 with an HTML page: a gateway/wake page intercepted the request.
+    await res.body?.cancel().catch(() => {})
+    throw htmlInsteadOfResult(200)
+  }
   if (!res.body) throw new AgentError('The agent returned an empty response.', 500)
 
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
+  let sawHtml = false
   const handle = (line: string) => {
     const trimmed = line.trim()
     if (!trimmed) return undefined
@@ -331,6 +369,7 @@ export async function cutVideo(input: {
     try {
       ev = JSON.parse(trimmed) as CutEvent
     } catch {
+      if (looksLikeHtml(trimmed)) sawHtml = true
       return undefined
     }
     if (ev.type === 'step') {
@@ -364,6 +403,12 @@ export async function cutVideo(input: {
     throw await unreachable(base, 'editing the clip')
   }
   if (!result) {
+    try {
+      await reader.cancel()
+    } catch {
+      // already closed
+    }
+    if (sawHtml) throw htmlInsteadOfResult(200)
     throw new AgentError(
       'The agent stopped before the edit was finished. It may have restarted — try again, it usually finishes on the second run.',
       502,
@@ -399,5 +444,11 @@ export async function transferVideo(input: {
     throw await unreachable(base, 'restyling the clip')
   }
   if (!res.ok) throw await readError(res, 'Failed to restyle the clip.')
+  const type = res.headers.get('content-type') || ''
+  if (!type.includes('application/json')) {
+    const text = await res.text().catch(() => '')
+    if (looksLikeHtml(text)) throw htmlInsteadOfResult(res.status)
+    throw new AgentError('The agent answered with something other than a restyle result. Try again in a moment.', res.status || 502)
+  }
   return (await res.json()) as TransferResult
 }
