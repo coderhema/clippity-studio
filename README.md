@@ -28,7 +28,7 @@ agent/                      the Node + Hono agent that turns a prompt into style
   source.ts                 fetches a link: direct video download, or yt-dlp for pages like YouTube
   connectors/nvidia.ts      Nemotron Lightning suggestions (key or Sprites gateway)
   connectors/pinecone.ts    style memory + clipping-style library (26 recipes, embed, remember, recall, seed)
-  connectors/box.ts         media storage and share links via Box
+  connectors/box.ts         media storage in Box (upload, folder, playback proxy)
   connectors/huggingface.ts AI restyling via Hugging Face Inference Providers (fal-ai queue, Wan 2.2 I2V)
   connectors/openai.ts      OpenAI-compatible fallback adapter
   rank.ts                   deterministic keyword matcher (offline fallback)
@@ -148,10 +148,14 @@ calls its own origin, which is the same sprite URL.
     reverse, transition), then joins them. The result carries `segments`
     (`[{ source, start, end, effect?, speed?, reverse?, transition? }]`),
     `source` (`parser` | `model` | `reference`), `clips` metadata and `cuts`.
-  - **Box storage.** When Box is connected the finished MP4 is uploaded and a
-    share link comes back as `shareUrl`; failures are reported as `boxError`
-    and never fail the edit. With Box not connected the result includes
-    `boxSetupUrl`.
+  - **Box storage.** When Box is connected the finished MP4 is uploaded into
+    the `clippity` folder; the result carries `boxFileId` and `boxUrl` (the
+    `https://app.box.com/file/<id>` link). A shared link (`shareUrl`) is only
+    returned when a direct `BOX_TOKEN` is configured, because the Sprites Box
+    gateway allows list, create folder, upload and download but refuses
+    shared-link creation. Stored edits can be played or downloaded through the
+    agent's `GET /box/:id` proxy. Failures are reported as `boxError` and never
+    fail the edit. With Box not connected the result includes `boxSetupUrl`.
   - Limits: `CUT_MAX_SECONDS` (90 per source), `CUT_DOWNLOAD_MB` (150), one side
     capped at `RENDER_MAX_SIDE` (1280). **YouTube note:** YouTube blocks
     datacenter IPs ("Sign in to confirm you're not a bot"), so on the sprite
@@ -161,6 +165,10 @@ calls its own origin, which is the same sprite URL.
   with the 26 built-in recipes. **`POST /library`** (re)seeds them into the
   Pinecone `clippity-styles` namespace and returns `{ seeded }` (`seeded: 0`
   when Pinecone is not configured).
+- **`GET /box/:id`** — streams a finished edit stored in Box from the
+  `clippity` folder, passing `Range` through (206 for partial content) so the
+  browser can seek it. `?download=1` adds a `Content-Disposition: attachment`
+  header. Returns 404 when Box is not connected or the id is not valid.
 - **`GET /health`** → `{ ok, service, chat: 'nvidia'|'openai'|'local', memory, library, recipes, transfer, box, cut, cutModel }`
   where `transfer` is true when Hugging Face is configured, `box` when Box is,
   `library` when Pinecone is, `recipes` is the catalogue size and `cutModel`
@@ -176,7 +184,8 @@ https://… match the cuts"* — is sent as the `reference`; the agent then show
 each step (fetching, watching the reference for cuts, recalling the library,
 planning, rendering scene by scene) in a live list with a moving cursor, and
 the finished cut plays with segment chips, the recipes used, a download and,
-when Box is connected, **Open in Box**. Sentences without a cut intent still
+when Box is connected, a **Saved to Box** badge; **Download MP4** then fetches
+the stored copy through `/box/:id?download=1`. Sentences without a cut intent still
 go to `/suggest`. **Render this look** sends the active clip + selected style
 to `/render`; **Restyle with AI** sends it to `/transfer`.
 The look cards are Eyecandy-style tiles: looping muted MP4 thumbnails
@@ -204,9 +213,10 @@ through the Sprites connector gateway. The service only needs the gateway bases:
 | `PINECONE_RECIPE_MIN_SCORE` | `0.25` | minimum similarity for a library recipe to steer a plan |
 | `PINECONE_EMBED_MODEL` | `llama-text-embed-v2` | Pinecone-hosted embeddings (1024) |
 | `PINECONE_TIMEOUT_MS` | `8000` | Pinecone request timeout |
-| `BOX_GATEWAY_URL` | `https://api.sprites.dev/v1/gateway/box/<id>` | Box via connector gateway (no auth header); uploads finished edits and returns a share link |
-| `BOX_TOKEN` / `BOX_GATEWAY_URL` | — | direct Box token alternative for local dev |
-| `BOX_FOLDER_NAME` / `BOX_FOLDER_ID` | `clippity` / — | destination folder for edits |
+| `BOX_GATEWAY_URL` | `https://api.sprites.dev/v1/gateway/box/<id>` | Box via connector gateway (no auth header); uploads finished edits to the destination folder and serves them back through `/box/:id` (no shared links) |
+| `BOX_TOKEN` | — | direct Box token alternative for local dev; the only way to get `shareUrl` shared links |
+| `BOX_API_URL` / `BOX_WEB_URL` | `https://api.box.com` / `https://app.box.com` | Box API and web base URLs |
+| `BOX_FOLDER_NAME` / `BOX_FOLDER_ID` | `clippity` / `0` | destination folder for edits (found or created on first upload) |
 | `BOX_TIMEOUT_MS` | `30000` | Box upload timeout |
 | `NVIDIA_API_KEY` | — | optional direct key for `/suggest` |
 | `NVIDIA_BASE_URL` | `https://integrate.api.nvidia.com/v1` | direct NVIDIA base (with `NVIDIA_API_KEY`) |
@@ -312,18 +322,31 @@ link when a restyle is requested.
 
 ### Enabling Box storage
 
-Finished edits can be uploaded to Box and returned as a share link. The style
-library and memory portions of the sprite gateway are separate from Box:
+Finished edits can be uploaded to Box, then played or downloaded back through
+the agent. The style library and memory portions of the sprite gateway are
+separate from Box:
 
 1. Connect Box for the sprite at
    <https://fly.io/dashboard/olugbemi-tolulope/sprites/connectors/new?type=box&sprite=clippity-agent>.
 2. Put the resulting gateway base in the service env as `BOX_GATEWAY_URL`
    (recreate the service the same way as for `HF_TOKEN`), optionally with
    `BOX_FOLDER_NAME` (default `clippity`). The folder is created on first upload.
-3. `/health` then reports `"box":true`, and `/cut` results include `shareUrl`.
-   If the upload fails the edit still completes and the result carries
-   `boxError`. Until Box is connected the UI shows a **Connect Box for share
-   links** hint under a finished cut.
+3. `/health` then reports `"box":true`, and `/cut` results include
+   `boxFileId` and `boxUrl`. If the upload fails the edit still completes and
+   the result carries `boxError`. Until Box is connected the UI shows a
+   **Connect Box for share links** hint under a finished cut.
+
+What the Sprites Box gateway allows: listing folder items (`GET /2.0/folders/:id/items`),
+creating folders (`POST /2.0/folders`), uploading (`POST /upload/files/content`,
+multipart with `attributes` before `file`) and downloading
+(`GET /2.0/files/:id/content`). Everything else — creating shared links,
+updating or deleting files, and the `/api/2.0/*` prefix — is refused with
+`403 endpoint is not supported by the Box connector`. So with only
+`BOX_GATEWAY_URL` there is no shareable Box link; results link to
+`https://app.box.com/file/<id>` (opens for the Box owner) and play through
+`/box/:id`. Set `BOX_TOKEN` to a direct Box token instead if shared links are
+needed. The connector's OAuth token expires after about an hour; if uploads
+start failing with `401`, reconnect Box from the Fly dashboard.
 
 ## Security
 

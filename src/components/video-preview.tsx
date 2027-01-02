@@ -10,7 +10,7 @@ import Scrubber from '@/components/scrubber'
 import StyleDeck from '@/components/style-deck'
 import FxCanvas from '@/components/fx-canvas'
 import { ACCENTS, STYLES, type Style } from '@/lib/styles'
-import { AgentError, cutVideo, rememberPick, renderVideo, suggestAgent, transferVideo, type CutClip, type CutSegment, type CutStep } from '@/lib/agent'
+import { AgentError, boxPlayUrl, cutVideo, rememberPick, renderVideo, suggestAgent, transferVideo, type CutClip, type CutSegment, type CutStep } from '@/lib/agent'
 import { cn } from '@/lib/utils'
 
 const BLUE = '#1A73F2'
@@ -30,6 +30,8 @@ type Job = {
   segments?: string[]
   recipes?: string[]
   shareUrl?: string
+  /** Id of the stored edit in Box, played back through the agent's /box route. */
+  boxFileId?: string
   boxError?: string
   boxSetupUrl?: string
 }
@@ -650,6 +652,7 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
         segments: result.segments.map(describeSegment),
         recipes: result.recipes?.slice(0, 4).map((recipe) => recipe.name),
         shareUrl: result.shareUrl ?? result.boxUrl,
+        boxFileId: result.boxFileId,
         boxError: result.boxError,
         boxSetupUrl: result.boxSetupUrl,
       })
@@ -1029,7 +1032,7 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
             )}
             <div className="flex flex-wrap items-center justify-center gap-2">
               <a
-                href={job.url}
+                href={job.kind === 'cut' && job.boxFileId ? boxPlayUrl(job.boxFileId, Boolean(job.download)) : job.url}
                 download={job.download}
                 target={job.download ? undefined : '_blank'}
                 rel={job.download ? undefined : 'noreferrer'}
@@ -1041,6 +1044,9 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
                 <a href={job.shareUrl} target="_blank" rel="noreferrer" className="rounded-full bg-[#1A73F2] px-4 py-1.5 text-[13px] font-semibold text-white">
                   Open in Box
                 </a>
+              )}
+              {job.kind === 'cut' && job.boxFileId && (
+                <span className="rounded-full bg-[#1A73F2]/10 px-3 py-1 text-[11px] font-semibold text-[#1A73F2]">Saved to Box</span>
               )}
             </div>
             {job.kind === 'cut' && !job.shareUrl && (job.boxSetupUrl || job.boxError) && (

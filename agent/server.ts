@@ -10,7 +10,7 @@ import { dirname, extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { resolveSuggest } from './agent.js'
 import { cutModelEnabled, planMultiCut, type ReferenceCuts, type StyleRecipe } from './cut-plan.js'
-import { BOX_SETUP_URL, boxEnabled, uploadFile } from './connectors/box.js'
+import { BOX_SETUP_URL, boxEnabled, contentHeaders, contentUrl, uploadFile } from './connectors/box.js'
 import { HF_SETUP_URL, hfEnabled, transferVideo } from './connectors/huggingface.js'
 import { nvidiaEnabled } from './connectors/nvidia.js'
 import { RECIPES, libraryEnabled, memoryEnabled, recallRecipes, remember, seedRecipes } from './connectors/pinecone.js'
@@ -318,14 +318,18 @@ app.post('/cut', async (c) => {
       const mp4 = await readFile(outputPath)
 
       let shareUrl: string | undefined
+      let boxUrl: string | undefined
+      let boxFileId: string | undefined
       let boxError: string | undefined
       let boxSetupUrl: string | undefined
       if (boxEnabled()) {
         await step('Storing the edit in Box')
         try {
           const uploaded = await uploadFile(`clippity-edit-${Date.now()}.mp4`, new Uint8Array(mp4), 'video/mp4')
-          shareUrl = uploaded.sharedUrl || uploaded.downloadUrl
-          await step(shareUrl ? 'Saved to Box with a shareable link' : 'Saved to Box')
+          boxFileId = uploaded.id
+          boxUrl = uploaded.sharedUrl || uploaded.openUrl
+          shareUrl = uploaded.sharedUrl
+          await step(uploaded.sharedUrl ? 'Saved to Box with a shareable link' : 'Saved to Box')
         } catch (err) {
           boxError = err instanceof Error ? err.message.slice(0, 240) : 'Box upload failed'
           console.error('box upload failed:', boxError)
@@ -348,6 +352,8 @@ app.post('/cut', async (c) => {
         output: Math.round(outSeconds * 100) / 100,
         recipes: recalled.map((r) => ({ slug: r.slug, name: r.name, summary: r.summary, score: r.score })),
         ...(shareUrl ? { shareUrl } : {}),
+        ...(boxUrl ? { boxUrl } : {}),
+        ...(boxFileId ? { boxFileId } : {}),
         ...(boxSetupUrl ? { boxSetupUrl } : {}),
         ...(boxError ? { boxError } : {}),
       })
@@ -368,6 +374,34 @@ app.post('/cut', async (c) => {
 // techniques (montage, B-roll intercut, beat-synced cuts, ...) that live in
 // Pinecone's `clippity-styles` namespace and are recalled when planning edits.
 app.get('/library', (c) => c.json({ enabled: libraryEnabled(), namespace: process.env.PINECONE_STYLES_NAMESPACE || 'clippity-styles', recipes: RECIPES }))
+
+// Stream a stored edit back from Box (including byte ranges) so the stage can
+// play a saved clip without any Box login. Read-only and limited to files the
+// connector can fetch; `?download=1` adds a filename for saving.
+app.get('/box/:id', async (c) => {
+  const id = c.req.param('id')
+  if (!/^[A-Za-z0-9]{1,64}$/.test(id) || !boxEnabled()) return c.json({ error: 'Not found.' }, 404)
+  const headers = contentHeaders()
+  const range = c.req.header('range')
+  if (range) headers.range = range
+  try {
+    const upstream = await fetch(contentUrl(id), { headers, signal: AbortSignal.timeout(120000) })
+    if (!upstream.ok) return c.json({ error: 'Box did not return that file.' }, upstream.status === 416 ? 416 : 502)
+    const out = new Headers()
+    for (const name of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified']) {
+      const value = upstream.headers.get(name)
+      if (value) out.set(name, value)
+    }
+    if (!out.has('accept-ranges')) out.set('accept-ranges', 'bytes')
+    if (!out.has('content-type')) out.set('content-type', 'video/mp4')
+    out.set('cache-control', 'private, max-age=300')
+    if (c.req.query('download')) out.set('content-disposition', `attachment; filename="clippity-${id}.mp4"`)
+    return new Response(upstream.body, { status: upstream.status, headers: out })
+  } catch (err) {
+    console.error('box proxy failed:', err instanceof Error ? err.message : err)
+    return c.json({ error: 'Box is not reachable right now.' }, 502)
+  }
+})
 
 app.post('/library', async (c) => {
   if (!libraryEnabled()) return c.json({ seeded: 0, reason: 'memory not configured' }, 200)
@@ -500,7 +534,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 const STATIC_DIR = process.env.STATIC_DIR || join(here, 'dist')
 const INDEX_HTML = join(STATIC_DIR, 'index.html')
 const hasStatic = existsSync(INDEX_HTML)
-const API_PATHS = ['/health', '/suggest', '/remember', '/transfer', '/render', '/cut', '/library']
+const API_PATHS = ['/health', '/suggest', '/remember', '/transfer', '/render', '/cut', '/library', '/box']
 
 if (hasStatic) {
   app.use(

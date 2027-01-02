@@ -50,6 +50,11 @@ export function agentUrl(): string {
   return ''
 }
 
+/** Same-origin proxy for a finished edit stored in Box. */
+export function boxPlayUrl(fileId: string, download = false): string {
+  return `${agentUrl()}/box/${encodeURIComponent(fileId)}${download ? '?download=1' : ''}`
+}
+
 export async function suggestAgent(prompt: string): Promise<Style[]> {
   const base = agentUrl()
   // Same-origin: the Vite dev proxy (or a static host) serves /suggest. When
@@ -137,9 +142,12 @@ export type CutResult = {
   output?: number
   /** Clipping techniques recalled from the style library. */
   recipes?: CutRecipe[]
-  /** Box share link when the edit was stored there. */
+  /** Box shared link, when the connection allows one. */
   shareUrl?: string
+  /** Link to open the stored edit in Box. */
   boxUrl?: string
+  /** Id of the stored edit in Box. */
+  boxFileId?: string
   boxError?: string
   boxSetupUrl?: string
 }
@@ -172,6 +180,7 @@ function toResult(ev: Record<string, unknown>): CutResult {
     recipes: Array.isArray(ev.recipes) ? (ev.recipes as CutRecipe[]) : undefined,
     shareUrl: typeof ev.shareUrl === 'string' ? ev.shareUrl : undefined,
     boxUrl,
+    boxFileId: typeof ev.boxFileId === 'string' ? ev.boxFileId : undefined,
     boxError: typeof ev.boxError === 'string' ? ev.boxError : undefined,
     boxSetupUrl: typeof ev.boxSetupUrl === 'string' ? ev.boxSetupUrl : undefined,
   }
