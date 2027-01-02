@@ -202,9 +202,14 @@ async function readCutRequest(c: {
   if (!instruction) return { error: 'Say what to cut or edit, for example "0:05 to 0:12".', status: 422 }
   if (clips.length === 0) return { error: 'Give a video link or upload a clip to cut.', status: 422 }
   if (clips.length > MAX_CUT_CLIPS) return { error: `Up to ${MAX_CUT_CLIPS} clips can be edited at once.`, status: 422 }
-  if (totalBytes > MAX_UPLOAD_BYTES * MAX_CUT_CLIPS) return { error: TOO_LARGE, status: 413 }
+  if (totalBytes > MAX_UPLOAD_BYTES * MAX_CUT_CLIPS) {
+    return { error: `Those clips add up to more than ${MAX_UPLOAD_BYTES * MAX_CUT_CLIPS / (1024 * 1024)} MB. Remove one or upload shorter clips.`, status: 413 }
+  }
   for (const clip of clips) {
-    if (clip.file && clip.file.size > MAX_UPLOAD_BYTES) return { error: TOO_LARGE, status: 413 }
+    if (clip.file && clip.file.size > MAX_UPLOAD_BYTES) {
+      const name = clip.file.name ? `"${clip.file.name}" is` : 'That clip is'
+      return { error: `${name} too large (${Math.round(clip.file.size / (1024 * 1024))} MB). Keep uploads under ${MAX_UPLOAD_BYTES / (1024 * 1024)} MB — try a shorter clip.`, status: 413 }
+    }
     if (clip.dataUri && clip.dataUri.length > MAX_TRANSFER_CHARS) return { error: 'That clip is too large to upload. Try a shorter one.', status: 413 }
   }
   return { clips, reference, instruction }
@@ -364,7 +369,9 @@ app.post('/cut', async (c) => {
         try {
           const uploaded = await uploadFile(`clippity-edit-${Date.now()}.mp4`, new Uint8Array(mp4), 'video/mp4')
           boxFileId = uploaded.id
-          boxUrl = uploaded.sharedUrl || uploaded.openUrl
+          // Prefer the agent-proxied playback URL (plays with no Box account);
+          // only a real Box shared link is handed to the client as `shareUrl`.
+          boxUrl = uploaded.downloadUrl
           shareUrl = uploaded.sharedUrl
           await step(uploaded.sharedUrl ? 'Saved to Box with a shareable link' : 'Saved to Box')
         } catch (err) {

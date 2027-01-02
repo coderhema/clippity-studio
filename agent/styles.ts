@@ -17,7 +17,7 @@ export type Style = {
   look?: Look
 }
 
-/** The 9-style catalogue the UI can display. */
+/** The look catalogue shared with the UI deck. */
 export const STYLES: Style[] = [
   { slug: 'vhs', name: 'VHS', summary: 'Found-tape texture', edit: 'Boost saturation, soften, add scanlines and slight shake.', tags: ['retro', 'vintage', 'nostalgic', '90s', 'old', 'tape', 'lofi', 'raw'], look: 'vhs' },
   { slug: 'aspect-ratio-switch', name: 'Aspect ratio switch', summary: 'Reframe mid-clip', edit: 'Add bars or crop on the beat, then open back up for the payoff.', tags: ['cinematic', 'film', 'movie', 'dramatic', 'reveal', 'trailer', 'bars'], look: 'bars' },
@@ -39,6 +39,17 @@ export const STYLES: Style[] = [
   { slug: 'neon', name: 'Neon edges', summary: 'Glowing colour outlines', edit: 'Trace every edge, saturate it and cycle the hue so the lines pulse like neon.', tags: ['outline', 'cyberpunk', 'glow', 'club', 'rave', 'electric', 'neon'] },
   { slug: 'spin', name: 'Spin', summary: 'Rolling frame rotation', edit: 'Rotate the frame steadily on a black canvas for a dizzying spiral.', tags: ['rotate', 'rotation', 'dizzy', 'roll', 'falling', 'tilt', 'spinning', 'spin'] },
   { slug: 'zoom', name: 'Slow zoom', summary: 'Ken Burns push-in', edit: 'Creep slowly toward the centre of the frame for a documentary-style push.', tags: ['ken burns', 'push', 'dolly', 'drift', 'slow zoom', 'documentary', 'focus', 'zoom'] },
+  { slug: 'bloom', name: 'Bloom', summary: 'Soft highlight glow', edit: 'Blur a copy of the frame and screen it back for a bright halation glow around highlights.', tags: ['bloom', 'glow', 'halation', 'highlight', 'bright', 'light', 'haze', 'radiant'] },
+  { slug: 'vivid', name: 'Vivid', summary: 'Punchy colour clarity', edit: 'Sharpen fine detail, lift vibrance and deepen contrast for a crisp, poppy frame.', tags: ['vivid', 'sharp', 'clear', 'vibrant', 'crisp', 'clarity', 'vibrance', 'pop'] },
+  { slug: 'teal-orange', name: 'Teal & orange', summary: 'Blockbuster colour grade', edit: 'Push shadows toward teal and highlights toward orange for a cinematic colour split.', tags: ['teal', 'orange', 'grade', 'blockbuster', 'hollywood', 'cinema', 'complementary', 'split'] },
+  { slug: 'duotone', name: 'Duotone', summary: 'Two-colour gradient print', edit: 'Drop to grey and map the tones across a cool-shadow to warm-highlight duotone gradient.', tags: ['duotone', 'gradient', 'print', 'poster', 'graphic', 'two-tone', 'risograph', 'map'] },
+  { slug: 'posterize', name: 'Posterize', summary: 'Hard step colour bands', edit: 'Quantise each colour channel into five hard steps for screen-print banding.', tags: ['posterize', 'banding', 'quantize', 'comic', 'print', 'screenprint', 'pop', 'levels'] },
+  { slug: 'emboss', name: 'Emboss', summary: 'Carved metal relief', edit: 'Run a relief convolution and lift contrast so edges catch the light like stamped metal.', tags: ['emboss', 'relief', 'metal', 'chrome', 'silver', 'carved', 'stamp', 'bas'] },
+  { slug: 'chroma-shift', name: 'Chroma shift', summary: 'Lens colour fringing', edit: 'Offset the colour channels for an anamorphic red-cyan fringe around edges.', tags: ['chromatic', 'aberration', 'fringe', 'anamorphic', 'prism', 'lens', 'shift', 'separation'] },
+  { slug: 'arctic', name: 'Arctic', summary: 'Cold blue snow grade', edit: 'Cool every channel toward icy blue, flatten saturation, dust with fine snow and add a vignette.', tags: ['arctic', 'cold', 'ice', 'icy', 'winter', 'snow', 'blue', 'frozen'] },
+  { slug: 'matte', name: 'Matte film', summary: 'Faded film blacks', edit: 'Lift the blacks, mute the colour and add a touch of grain for a soft faded matte print.', tags: ['matte', 'faded', 'pastel', 'muted', 'analog', 'film', 'flat', 'dusty'] },
+  { slug: 'negative', name: 'Negative', summary: 'Inverted film colours', edit: 'Flip every channel to its negative and punch the contrast for a photographic inverse.', tags: ['negative', 'invert', 'inverted', 'opposite', 'xray', 'inverse', 'reversed', 'anti'] },
+  { slug: 'vignette', name: 'Vignette', summary: 'Darkened lens edges', edit: 'Draw the eye inward with a deep soft vignette and a small contrast lift.', tags: ['vignette', 'edges', 'dark', 'focus', 'spotlight', 'burn', 'frame', 'corner'] },
 ]
 
 export const ACCENTS: Record<string, string> = {
@@ -62,4 +73,15 @@ export const ACCENTS: Record<string, string> = {
   'neon': '#FC087D',
   'spin': '#14B8A6',
   'zoom': '#EAB308',
+  'bloom': '#FFD166',
+  'vivid': '#00D4A0',
+  'teal-orange': '#0FA3B1',
+  'duotone': '#3B82F6',
+  'posterize': '#F97316',
+  'emboss': '#94A3B8',
+  'chroma-shift': '#E879F9',
+  'arctic': '#7DD3FC',
+  'matte': '#C4A484',
+  'negative': '#6366F1',
+  'vignette': '#475569',
 }

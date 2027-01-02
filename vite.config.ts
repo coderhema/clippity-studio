@@ -3,6 +3,12 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
+const agentProxy = Object.fromEntries(
+  ["/suggest", "/remember", "/transfer", "/render", "/health", "/cut", "/library", "/box", "/gifs"].map((route) => [
+    route,
+    { target: "http://localhost:8787", changeOrigin: true },
+  ]),
+);
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: {
@@ -11,44 +17,9 @@ export default defineConfig({
     },
   },
   server: {
-    proxy: {
-      // Local dev: forward agent calls to the Node/Hono agent on :8787.
-      "/suggest": {
-        target: "http://localhost:8787",
-        changeOrigin: true,
-      },
-      "/remember": {
-        target: "http://localhost:8787",
-        changeOrigin: true,
-      },
-      "/transfer": {
-        target: "http://localhost:8787",
-        changeOrigin: true,
-      },
-      "/render": {
-        target: "http://localhost:8787",
-        changeOrigin: true,
-      },
-      "/health": {
-        target: "http://localhost:8787",
-        changeOrigin: true,
-      },
-      "/cut": {
-        target: "http://localhost:8787",
-        changeOrigin: true,
-      },
-      "/library": {
-        target: "http://localhost:8787",
-        changeOrigin: true,
-      },
-      "/box": {
-        target: "http://localhost:8787",
-        changeOrigin: true,
-      },
-      "/gifs": {
-        target: "http://localhost:8787",
-        changeOrigin: true,
-      },
-    },
+    proxy: agentProxy,
+  },
+  preview: {
+    proxy: agentProxy,
   },
 });

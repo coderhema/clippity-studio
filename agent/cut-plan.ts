@@ -41,6 +41,38 @@ export type CutTransition =
   | 'wipedown'
   | 'fadeblack'
   | 'fadewhite'
+  | 'circlecrop'
+  | 'rectcrop'
+  | 'distance'
+  | 'fadegrays'
+  | 'fadefast'
+  | 'fadeslow'
+  | 'smoothup'
+  | 'smoothdown'
+  | 'vertopen'
+  | 'vertclose'
+  | 'horzopen'
+  | 'horzclose'
+  | 'diagtr'
+  | 'diagbl'
+  | 'diagbr'
+  | 'hlslice'
+  | 'hrslice'
+  | 'vuslice'
+  | 'vdslice'
+  | 'wipetl'
+  | 'wipetr'
+  | 'wipebl'
+  | 'wipebr'
+  | 'hrwind'
+  | 'vuwind'
+  | 'vdwind'
+  | 'coverright'
+  | 'coverup'
+  | 'coverdown'
+  | 'revealleft'
+  | 'revealup'
+  | 'revealdown'
 export type Segment = {
   source: number
   start: number
@@ -96,6 +128,38 @@ const TRANSITIONS: CutTransition[] = [
   'wipedown',
   'fadeblack',
   'fadewhite',
+  'circlecrop',
+  'rectcrop',
+  'distance',
+  'fadegrays',
+  'fadefast',
+  'fadeslow',
+  'smoothup',
+  'smoothdown',
+  'vertopen',
+  'vertclose',
+  'horzopen',
+  'horzclose',
+  'diagtr',
+  'diagbl',
+  'diagbr',
+  'hlslice',
+  'hrslice',
+  'vuslice',
+  'vdslice',
+  'wipetl',
+  'wipetr',
+  'wipebl',
+  'wipebr',
+  'hrwind',
+  'vuwind',
+  'vdwind',
+  'coverright',
+  'coverup',
+  'coverdown',
+  'revealleft',
+  'revealup',
+  'revealdown',
 ]
 
 const TS = String.raw`\d{1,2}(?::\d{1,2}){1,2}(?:\.\d+)?|\d+(?:\.\d+)?\s*(?:s|sec|secs|seconds?)\b`
@@ -123,6 +187,20 @@ const ALIASES: Record<string, string[]> = {
   neon: ['neon edges', 'neon outline', 'neon lines', 'neon glow', 'glowing edges', 'cyberpunk', 'neon'],
   spin: ['spin effect', 'spinning', 'spin', 'rotating frame', 'rotate', 'rotation', 'barrel roll', 'dizzy', 'twirl'],
   zoom: ['slow zoom', 'ken burns', 'kenburns', 'slow push in', 'creeping zoom', 'documentary zoom', 'dolly in', 'slow pull in'],
+  bloom: ['bloom effect', 'bloom', 'blooming light', 'halation', 'soft bloom', 'highlight bloom', 'glowing highlights'],
+  vivid: ['vivid', 'vivid colors', 'vivid colours', 'vivid color', 'vivid colour', 'sharpen', 'sharpened', 'crisp', 'clarity', 'vibrance', 'punchy colors', 'punchy colours'],
+  'teal-orange': ['teal and orange', 'teal & orange', 'teal-orange', 'teal orange', 'orange and teal', 'blockbuster look', 'blockbuster grade', 'hollywood grade', 'cinematic grade', 'cinematic color grade', 'cinematic colour grade', 'color grade', 'colour grade'],
+  duotone: ['duotone effect', 'duotone', 'two-tone', 'two tone', 'gradient map', 'duotone print', 'risograph'],
+  posterize: ['posterize effect', 'posterize', 'posterized', 'posterise', 'posterized look', 'color banding', 'colour banding', 'quantize', 'banded colors', 'banded colours'],
+  emboss: ['emboss effect', 'embossed', 'emboss', 'relief', 'carved metal', 'stamped metal', 'chrome relief'],
+  'chroma-shift': ['chromatic aberration', 'chroma shift', 'chroma-shift', 'chromashift', 'color fringing', 'colour fringing', 'anamorphic fringe', 'rgb fringe', 'lens fringe', 'prism fringe'],
+  arctic: ['arctic', 'arctic grade', 'cold blue', 'cold grade', 'icy blue', 'ice cold', 'icy', 'winter grade', 'freezing', 'snowy', 'frozen blue'],
+  matte: ['matte film', 'matte look', 'matte grade', 'faded film', 'faded look', 'faded blacks', 'muted colors', 'muted colours', 'pastel look', 'pastel grade', 'dusty film', 'analog film', 'analogue film'],
+  negative: ['negative effect', 'negative', 'inverted colors', 'inverted colours', 'invert colors', 'invert colours', 'invert', 'inverted', 'color negative', 'colour negative', 'x-ray', 'xray'],
+  vignette: ['vignette effect', 'vignette', 'dark edges', 'darkened edges', 'dark corners', 'lens vignette', 'spotlight effect'],
+  'freeze-frame': ['freeze frame', 'freeze-frame', 'freezeframe', 'freeze the frame', 'frame freeze', 'still frame', 'hold frame', 'frozen frame', 'freeze'],
+  flicker: ['light flicker', 'flicker effect', 'flickering', 'flicker', 'flickering lights', 'unstable light', 'lamp flicker', 'dying light'],
+  'zoom-pulse': ['zoom pulse', 'zoom-pulse', 'pulsing zoom', 'pulse zoom', 'breathing zoom', 'zoom throb', 'zoom breathe', 'pulse effect'],
 }
 
 const LOOKUP = new Map<string, string>()
@@ -345,28 +423,61 @@ function clampSpeed(speed: unknown): number | undefined {
 
 const TRANSITION_HINTS: [RegExp, CutTransition][] = [
   [/whip|swish|swoosh/, 'whip'],
-  [/circle\s*(?:open|in)|iris\s*in|iris\s*open/, 'circleopen'],
-  [/circle\s*(?:close|out)|iris\s*out|iris\s*close/, 'circleclose'],
+  [/circle\s*-?\s*(?:open|in)|iris\s*in|iris\s*open/, 'circleopen'],
+  [/circle\s*-?\s*(?:close|out)|iris\s*out|iris\s*close/, 'circleclose'],
+  [/circle\s*-?\s*crop|circular\s+(?:crop|reveal)|circlecrop/, 'circlecrop'],
+  [/rect(?:angle|angular)?\s*-?\s*(?:crop|reveal)|rectcrop|box\s+reveal/, 'rectcrop'],
+  [/distance\s*(?:wipe|transition)?|distance/, 'distance'],
   [/radial|clock\s*wipe|clockwipe/, 'radial'],
+  [/horizontal\s+blinds|hrwind/, 'hrwind'],
+  [/vertical\s+blinds|vuwind/, 'vuwind'],
+  [/downward\s+blinds|vdwind/, 'vdwind'],
   [/window\s*blinds|venetian|blinds|hlwind/, 'hlwind'],
-  [/diag|diagonal/, 'diagtl'],
+  [/diag(?:onal)?\s*(?:wipe|transition)?\s*(?:to\s+)?(?:top\s*[- ]?right|upper\s+right|right\s+top)|diagtr/, 'diagtr'],
+  [/diag(?:onal)?\s*(?:wipe|transition)?\s*(?:to\s+)?(?:bottom\s*[- ]?left|lower\s+left|left\s+bottom)|diagbl/, 'diagbl'],
+  [/diag(?:onal)?\s*(?:wipe|transition)?\s*(?:to\s+)?(?:bottom\s*[- ]?right|lower\s+right|right\s+bottom)|diagbr/, 'diagbr'],
+  [/diag/, 'diagtl'],
   [/squeeze\s*h|horizontal\s+squeeze|squeezeh/, 'squeezeh'],
   [/squeeze\s*v|vertical\s+squeeze|squeezev|squeeze/, 'squeezev'],
+  [/vertical\s+(?:split\s+)?open|open\s+vertically|vertopen/, 'vertopen'],
+  [/vertical\s+(?:split\s+)?close|close\s+vertically|vertclose/, 'vertclose'],
+  [/horizontal\s+(?:split\s+)?open|open\s+horizontally|horzopen/, 'horzopen'],
+  [/horizontal\s+(?:split\s+)?close|close\s+horizontally|horzclose/, 'horzclose'],
   [/slide\s*-?\s*left|slideleft|push\s+left/, 'slideleft'],
   [/slide\s*-?\s*right|slideright|push\s+right/, 'slideright'],
   [/slide\s*-?\s*up|slideup|push\s+up/, 'slideup'],
   [/slide\s*-?\s*down|slidedown|push\s+down/, 'slidedown'],
   [/smooth\s*(?:wipe\s*)?left|smoothleft/, 'smoothleft'],
   [/smooth\s*(?:wipe\s*)?right|smoothright/, 'smoothright'],
+  [/smooth\s*(?:wipe\s*)?up|smoothup/, 'smoothup'],
+  [/smooth\s*(?:wipe\s*)?down|smoothdown/, 'smoothdown'],
   [/cover\s*-?\s*left|coverleft/, 'coverleft'],
+  [/cover\s*-?\s*right|coverright/, 'coverright'],
+  [/cover\s*-?\s*up(?:ward)?|coverup/, 'coverup'],
+  [/cover\s*-?\s*down(?:ward)?|coverdown/, 'coverdown'],
+  [/reveal\s*-?\s*left|revealleft/, 'revealleft'],
   [/reveal\s*-?\s*right|revealright/, 'revealright'],
+  [/reveal\s*-?\s*up(?:ward)?|revealup/, 'revealup'],
+  [/reveal\s*-?\s*down(?:ward)?|revealdown/, 'revealdown'],
+  [/wipe\s*(?:to\s+|from\s+)?(?:the\s+)?top\s*[- ]?left|wipetl|swipe\s+top\s+left/, 'wipetl'],
+  [/wipe\s*(?:to\s+|from\s+)?(?:the\s+)?top\s*[- ]?right|wipetr|swipe\s+top\s+right/, 'wipetr'],
+  [/wipe\s*(?:to\s+|from\s+)?(?:the\s+)?bottom\s*[- ]?left|wipebl|swipe\s+bottom\s+left/, 'wipebl'],
+  [/wipe\s*(?:to\s+|from\s+)?(?:the\s+)?bottom\s*[- ]?right|wipebr|swipe\s+bottom\s+right/, 'wipebr'],
   [/wipe\s*-?\s*left|wipeleft|swipe\s+left/, 'wipeleft'],
   [/wipe\s*-?\s*right|wiperight|swipe\s+right/, 'wiperight'],
   [/wipe\s*-?\s*up|wipeup|swipe\s+up/, 'wipeup'],
   [/wipe\s*-?\s*down|wipedown|swipe\s+down/, 'wipedown'],
+  [/left\s*-?\s*slice|slice\s*(?:to\s+)?(?:the\s+)?left|hlslice/, 'hlslice'],
+  [/right\s*-?\s*slice|slice\s*(?:to\s+)?(?:the\s+)?right|hrslice/, 'hrslice'],
+  [/up\s*-?\s*slice|slice\s*(?:to\s+)?(?:the\s+)?up|vuslice/, 'vuslice'],
+  [/down\s*-?\s*slice|slice\s*(?:to\s+)?(?:the\s+)?down|vdslice/, 'vdslice'],
+  [/slice\s*(?:wipe|transition|cut)|slice/, 'hlslice'],
   [/pixel(?:ize|ate)|mosaic/, 'pixelize'],
   [/hblur|blur/, 'hblur'],
   [/zoomin|zoom\s*-?\s*in|zoom\s+transition|zoom\s+cut/, 'zoomin'],
+  [/quick\s+fade|fast\s+fade|snap\s+fade|fadefast|short\s+fade/, 'fadefast'],
+  [/slow\s+fade|long\s+fade|gentle\s+fade|fadeslow/, 'fadeslow'],
+  [/fade\s*(?:to|through|into)\s*(?:grey|gray)|fade\s*grays?|fadegrays|grey\s+fade|gray\s+fade/, 'fadegrays'],
   [/fade.?white|white.?fade|fade\s+(?:to|through|into)\s+white/, 'fadewhite'],
   [/fade.?black|fade\s+through\s+black/, 'fadeblack'],
   [/flash|strobe|light\s+leak/, 'flash'],
@@ -533,9 +644,22 @@ function findTransition(clause: string): CutTransition | undefined {
   if (/\b(?:whip(?:\s|-)?pan|whip\s+(?:transition|cut|in|into)|swish|swoosh|whip)\b/.test(c)) return 'whip'
   if (/\b(?:circle\s*open|iris\s*(?:open|in)|circle\s*in)\b/.test(c)) return 'circleopen'
   if (/\b(?:circle\s*close|circle\s*out|iris\s*(?:close|out))\b/.test(c)) return 'circleclose'
+  if (/\b(?:circle\s*-?\s*crop|circular\s+(?:crop|reveal|wipe)|circlecrop)\b/.test(c)) return 'circlecrop'
+  if (/\b(?:rect(?:angle|angular)?\s*-?\s*(?:crop|reveal|wipe)|rectcrop|box\s+reveal)\b/.test(c)) return 'rectcrop'
+  if (/\b(?:distance\s+(?:transition|wipe|cut)|distance)\b/.test(c)) return 'distance'
   if (/\b(?:radial\s*(?:wipe|transition|sweep)?|clock\s*wipe)\b/.test(c) && /\b(?:wipe|transition|sweep|clock)\b/.test(c)) return 'radial'
+  if (/\b(?:horizontal\s+blinds|blinds\s+(?:to\s+the\s+)?right|hrwind)\b/.test(c)) return 'hrwind'
+  if (/\b(?:vertical\s+blinds|upward\s+blinds|blinds\s+up|vuwind)\b/.test(c)) return 'vuwind'
+  if (/\b(?:downward\s+blinds|blinds\s+down|vdwind)\b/.test(c)) return 'vdwind'
   if (/\b(?:window\s+blinds|venetian\s+blinds|blinds?\s+(?:transition|wipe))\b/.test(c)) return 'hlwind'
+  if (/\bdiag(?:onal)?\s*(?:wipe|transition)?\s*(?:to\s+the\s+)?(?:top\s*[- ]?right|upper\s+right|right\s+top)\b|\bdiagtr\b/.test(c)) return 'diagtr'
+  if (/\bdiag(?:onal)?\s*(?:wipe|transition)?\s*(?:to\s+the\s+)?(?:bottom\s*[- ]?left|lower\s+left|left\s+bottom)\b|\bdiagbl\b/.test(c)) return 'diagbl'
+  if (/\bdiag(?:onal)?\s*(?:wipe|transition)?\s*(?:to\s+the\s+)?(?:bottom\s*[- ]?right|lower\s+right|right\s+bottom)\b|\bdiagbr\b/.test(c)) return 'diagbr'
   if (/\bdiagonal(?:\s+(?:wipe|transition))?\b/.test(c)) return 'diagtl'
+  if (/\b(?:vertical\s+(?:split\s+)?open|open\s+vertically|vertopen)\b/.test(c)) return 'vertopen'
+  if (/\b(?:vertical\s+(?:split\s+)?close|close\s+vertically|vertclose)\b/.test(c)) return 'vertclose'
+  if (/\b(?:horizontal\s+(?:split\s+)?open|open\s+horizontally|horzopen)\b/.test(c)) return 'horzopen'
+  if (/\b(?:horizontal\s+(?:split\s+)?close|close\s+horizontally|horzclose)\b/.test(c)) return 'horzclose'
   if (/\bsqueeze\s+(?:the\s+)?(?:frame\s+|picture\s+)?horizontally\b|\bsqueezeh\b/.test(c)) return 'squeezeh'
   if (/\bsqueeze\s+(?:the\s+)?(?:frame\s+|picture\s+)?vertically\b|\bsqueezev\b/.test(c)) return 'squeezev'
   if (/\bslide\s+(?:transition\s+)?(?:to\s+the\s+|from\s+the\s+)?left\b|\bslideleft\b/.test(c)) return 'slideleft'
@@ -546,8 +670,25 @@ function findTransition(clause: string): CutTransition | undefined {
   if (/\bpush(?:es|ing)?\s+(?:the\s+)?(?:transition\s+|video\s+|clip\s+|frame\s+)?(?:to\s+the\s+)?right\b/.test(c)) return 'slideright'
   if (/\bsmooth\s+wipe\s+left\b|\bsmoothleft\b/.test(c)) return 'smoothleft'
   if (/\bsmooth\s+wipe\s+right\b|\bsmoothright\b/.test(c)) return 'smoothright'
-  if (/\bcover\s+left\b/.test(c)) return 'coverleft'
-  if (/\breveal\s+right\b/.test(c)) return 'revealright'
+  if (/\bsmooth\s+(?:wipe\s+)?up\b|\bsmoothup\b/.test(c)) return 'smoothup'
+  if (/\bsmooth\s+(?:wipe\s+)?down\b|\bsmoothdown\b/.test(c)) return 'smoothdown'
+  if (/\bcover\s+(?:transition\s+)?left\b|\bcoverleft\b/.test(c)) return 'coverleft'
+  if (/\bcover\s+(?:transition\s+)?right\b|\bcoverright\b/.test(c)) return 'coverright'
+  if (/\bcover\s+(?:transition\s+)?up(?:ward)?\b|\bcoverup\b/.test(c)) return 'coverup'
+  if (/\bcover\s+(?:transition\s+)?down(?:ward)?\b|\bcoverdown\b/.test(c)) return 'coverdown'
+  if (/\breveal\s+(?:transition\s+)?left\b|\brevealleft\b/.test(c)) return 'revealleft'
+  if (/\breveal\s+(?:transition\s+)?right\b|\brevealright\b/.test(c)) return 'revealright'
+  if (/\breveal\s+(?:transition\s+)?up(?:ward)?\b|\brevealup\b/.test(c)) return 'revealup'
+  if (/\breveal\s+(?:transition\s+)?down(?:ward)?\b|\brevealdown\b/.test(c)) return 'revealdown'
+  if (/\b(?:wipe|swipe)\s+(?:transition\s+)?(?:to\s+|from\s+)?(?:the\s+)?top\s*[- ]?left\b|\bwipetl\b/.test(c)) return 'wipetl'
+  if (/\b(?:wipe|swipe)\s+(?:transition\s+)?(?:to\s+|from\s+)?(?:the\s+)?top\s*[- ]?right\b|\bwipetr\b/.test(c)) return 'wipetr'
+  if (/\b(?:wipe|swipe)\s+(?:transition\s+)?(?:to\s+|from\s+)?(?:the\s+)?bottom\s*[- ]?left\b|\bwipebl\b/.test(c)) return 'wipebl'
+  if (/\b(?:wipe|swipe)\s+(?:transition\s+)?(?:to\s+|from\s+)?(?:the\s+)?bottom\s*[- ]?right\b|\bwipebr\b/.test(c)) return 'wipebr'
+  if (/\bslice\s+(?:transition\s+)?(?:to\s+)?(?:the\s+)?left\b|\bleft\s*-?\s*slice\b|\bhlslice\b/.test(c)) return 'hlslice'
+  if (/\bslice\s+(?:transition\s+)?(?:to\s+)?(?:the\s+)?right\b|\bright\s*-?\s*slice\b|\bhrslice\b/.test(c)) return 'hrslice'
+  if (/\bslice\s+(?:transition\s+)?(?:to\s+)?(?:the\s+)?up(?:ward)?\b|\bup\s*-?\s*slice\b|\bvuslice\b/.test(c)) return 'vuslice'
+  if (/\bslice\s+(?:transition\s+)?(?:to\s+)?(?:the\s+)?down(?:ward)?\b|\bdown\s*-?\s*slice\b|\bvdslice\b/.test(c)) return 'vdslice'
+  if (/\b(?:slice\s+(?:wipe|transition|cut)|slice|swipe\s+slice)\b/.test(c)) return 'hlslice'
   if (/\bwipe\s+(?:transition\s+)?(?:to\s+the\s+|from\s+the\s+)?left\b|\bwipeleft\b|\bswipe\s+left\b/.test(c)) return 'wipeleft'
   if (/\bwipe\s+(?:transition\s+)?(?:to\s+the\s+|from\s+the\s+)?right\b|\bwiperight\b|\bswipe\s+right\b/.test(c)) return 'wiperight'
   if (/\bwipe\s+(?:transition\s+)?(?:up|upward|to\s+the\s+top)\b|\bwipeup\b|\bswipe\s+up\b/.test(c)) return 'wipeup'
@@ -558,6 +699,9 @@ function findTransition(clause: string): CutTransition | undefined {
   if (/\b(?:zoom\s+(?:transition|cut|into\s+(?:the\s+)?next(?:\s+(?:clip|scene|shot))?|to\s+(?:the\s+)?next)|zoomin)\b/.test(c)) return 'zoomin'
   if (/\b(?:fade\s*(?:to|through|into)\s*white|white\s*fade|fadewhite)\b/.test(c)) return 'fadewhite'
   if (/\b(?:fade\s+through\s+black|fadeblack)\b/.test(c)) return 'fadeblack'
+  if (/\b(?:fade\s*(?:to|through|into)\s*(?:grey|gray)|(?:grey|gray)\s+fade|fadegrays?)\b/.test(c)) return 'fadegrays'
+  if (/\b(?:quick\s+fade|fast\s+fade|snap\s+fade|short\s+fade|fadefast)\b/.test(c)) return 'fadefast'
+  if (/\b(?:slow\s+fade|long\s+fade|gentle\s+fade|fadeslow)\b/.test(c)) return 'fadeslow'
   if (/\b(?:white\s+flash|flash\s+transition|flash\s+cut|strobe|light\s+leak|flash)\b/.test(c)) return 'flash'
   if (/\b(?:dissolv\w*|cross(?:\s|-)?fade|crossfade|soft\s+blend|blend\s+into|fade\s+into|fade\s+between|fade\s+in\s+from)\b/.test(c)) return 'dissolve'
   if (/\b(?:dip\s+to\s+black|fade\s+to\s+black|fade\s+out|fade\s+in|from\s+black|to\s+black|black\s+fade|fade)\b/.test(c)) return 'fade'
@@ -955,7 +1099,9 @@ export function cutModelEnabled(): boolean {
   return Boolean((process.env.NVIDIA_API_KEY || '').trim() || GATEWAY)
 }
 
-const STYLE_HELP = [...STYLES.map((s) => `${s.slug} (${s.name})`), 'punch-in (quick snap zoom)', 'shake (handheld camera jitter)'].join(', ')
+const STYLE_HELP = [...STYLES.map((s) => `${s.slug} (${s.name})`), 'punch-in (quick snap zoom)', 'shake (handheld camera jitter)', 'freeze-frame (hold one frame still)', 'flicker (unstable lamp brightness)', 'zoom-pulse (breathing push in and out)'].join(', ')
+
+const TRANSITION_HELP = TRANSITIONS.join('|')
 
 const EDITING_HELP = [
   'Editing vocabulary you understand:',
@@ -967,10 +1113,11 @@ const EDITING_HELP = [
   '- pacing / rhythm / "cut on the beat" / "fast-paced" / "slow burn": change average segment length (fast: 0.8-1.8s, medium: 2-4s, slow: 5-10s).',
   '- slow motion / slow-mo / "slow it down" / "0.5x": set "speed" below 1 (0.25-0.75). Speed up / fast-forward / time-lapse / "2x": set "speed" above 1 (1.5-4).',
   '- reverse / backwards / rewind: set "reverse": true.',
-  '- transitions (set on the segment that ENTERS with it): "dissolve"/"crossfade"/"blend" -> "dissolve"; "whip pan"/"swish" -> "whip"; "dip to black"/"fade out"/"fade in" -> "fade"; "white flash"/"flash cut" -> "flash"; "slide left/right/up/down" or "push the transition left" -> "slideleft"/"slideright"/"slideup"/"slidedown"; "smooth wipe left/right" -> "smoothleft"/"smoothright"; "circle open"/"circle close"/"iris in"/"iris out" -> "circleopen"/"circleclose"; "radial wipe"/"clock wipe" -> "radial"; "pixelate transition"/"pixel wipe" -> "pixelize"; "zoom transition"/"zoom into the next clip" -> "zoomin"; "blur transition" -> "hblur"; "squeeze horizontally/vertically" -> "squeezeh"/"squeezev"; "diagonal wipe" -> "diagtl"; "window blinds" -> "hlwind"; "cover left" -> "coverleft"; "reveal right" -> "revealright"; "wipe left/right/up/down" -> "wipeleft"/"wiperight"/"wipeup"/"wipedown"; "fade to white" -> "fadewhite"; "fade through black" -> "fadeblack". Omit or null for a hard cut.',
-  '- looks and colour grades (set "effect"): ' + STYLES.map((s) => '"' + s.name + '"/"' + s.slug + '"').join(', ') + '; "punch-in"/"snap zoom" and "shake"/"handheld". A look can differ per scene: give different scenes different slugs when the user asks for it.',
+  '- transitions (set on the segment that ENTERS with it): "dissolve"/"crossfade"/"blend" -> "dissolve"; "whip pan"/"swish" -> "whip"; "dip to black"/"fade out"/"fade in" -> "fade"; "white flash"/"flash cut" -> "flash"; "slide left/right/up/down" or "push the transition left" -> "slideleft"/"slideright"/"slideup"/"slidedown"; "smooth wipe left/right/up/down" or "glide left/right/up/down" -> "smoothleft"/"smoothright"/"smoothup"/"smoothdown"; "circle open"/"circle close"/"iris in"/"iris out" -> "circleopen"/"circleclose"; "circle crop"/"circular reveal" -> "circlecrop"; "rect crop"/"rectangular reveal"/"box reveal" -> "rectcrop"; "distance transition" -> "distance"; "radial wipe"/"clock wipe" -> "radial"; "pixelate transition"/"pixel wipe" -> "pixelize"; "zoom transition"/"zoom into the next clip" -> "zoomin"; "blur transition" -> "hblur"; "squeeze horizontally/vertically" -> "squeezeh"/"squeezev"; "vertical open/close" -> "vertopen"/"vertclose"; "horizontal open/close" -> "horzopen"/"horzclose"; "diagonal wipe" -> "diagtl"; "diagonal top right"/"bottom left"/"bottom right" -> "diagtr"/"diagbl"/"diagbr"; "window blinds"/"horizontal blinds" -> "hlwind"; "blinds right/up/down" -> "hrwind"/"vuwind"/"vdwind"; "slice left/right/up/down"/"slice wipe" -> "hlslice"/"hrslice"/"vuslice"/"vdslice"; "cover left/right/up/down" -> "coverleft"/"coverright"/"coverup"/"coverdown"; "reveal left/right/up/down" -> "revealleft"/"revealright"/"revealup"/"revealdown"; "wipe left/right/up/down" -> "wipeleft"/"wiperight"/"wipeup"/"wipedown"; "wipe top-left"/"top-right"/"bottom-left"/"bottom-right" (corner wipes) -> "wipetl"/"wipetr"/"wipebl"/"wipebr"; "fade to white" -> "fadewhite"; "fade through black" -> "fadeblack"; "fade to grey/gray" -> "fadegrays"; "quick fade"/"snap fade" -> "fadefast"; "slow fade"/"long fade" -> "fadeslow". Omit or null for a hard cut.',
+  '- looks and colour grades (set "effect"): ' + STYLES.map((s) => '"' + s.name + '"/"' + s.slug + '"').join(', ') + '; "punch-in"/"snap zoom", "shake"/"handheld", "freeze-frame", "flicker" and "zoom-pulse"/"breathing zoom". A look can differ per scene: give different scenes different slugs when the user asks for it.',
   '- effects apply only to the scene(s) the user names; when they ask for a montage or B-roll use several looks for variety.',
-  '- punch-in / snap zoom: effect "punch-in". Handheld / camera shake: effect "shake".',
+  '- punch-in / snap zoom: effect "punch-in". Handheld / camera shake: effect "shake". Freeze on a frame / hold a still: "freeze-frame". Flickering lamp / unstable light: "flicker". Pulsing or breathing zoom: "zoom-pulse". "bloom" gives glowing highlights/halation, "vivid" gives extra crisp clarity, "teal-orange" is the blockbuster colour grade, "duotone" a two-colour print, "posterize" hard colour bands, "emboss" carved metal relief, "chroma-shift" lens colour fringing, "arctic" a cold blue grade, "matte" faded film blacks, "negative" inverted colours and "vignette" darkens the edges.',
+  '- more cutting terms: match cut (cut between two similar shapes/actions, pick ranges where the subject matches), smash cut (hard abrupt cut for shock), cutaway (brief cut to another clip or detail, like a one-shot B-roll), cross-cutting (alternate between two clips to show them happening at once), cut on action (end a range right as a movement starts or lands), eyeline match, beat-synced / beat-matched cut (align cuts to evenly spaced beats, e.g. every 0.5s or 1s), speed ramp (a quick burst at 2x followed by 0.5x slow motion), whip-pan transition (use "whip"), reel / highlight / trailer / teaser (short punchy cuts with looks and transitions), cold open / hook (a short striking first cut before the main story), callback / bookend (repeat the first range at the end).',
   '- intro / hook / opening: the first segment; outro / ending / payoff: the last segment. "highlight reel" / "trailer": short punchy segments with effects and transitions.',
   '- vertical / 9:16 / square reframe: keep the most central stretch; colour grade / look: choose the closest style slug.',
   '- GIF / sticker overlays: "add a gif of fire", "giphy party parrot", "sticker of a cat", "reaction gif", "meme of ...", "emoji". Set "overlay" to a SHORT Giphy search phrase (2-4 words, e.g. "fire", "party parrot", "mind blown", "cat typing") and "overlayKind" to "sticker" for a transparent cutout or "gif" for a rectangular GIF. "overlayPosition" is "tr", "tl", "bl", "center" or "br" (default bottom-right). Overlays usually sit on the scene(s) the user names, or the whole edit for a montage; a "full screen" GIF covers the frame. Leave "overlay": null when no GIF, sticker, meme or emoji is requested.',
@@ -993,7 +1140,7 @@ function modelPrompt(sources: SourceInfo[], maxSegments: number, recipes?: Style
   return (
     'You are a video editor who turns a plain-English editing request into exact cut ranges. Available sources, in order: ' +
     `${list}. ` +
-    'Reply with ONLY JSON: {"segments":[{"source":<clip number starting at 1>,"start":<seconds>,"end":<seconds>,"effect":"<style slug or null>","speed":<number or null>,"reverse":<true or null>,"transition":"<dissolve|whip|flash|fade|slideleft|slideright|slideup|slidedown|smoothleft|smoothright|circleopen|circleclose|radial|pixelize|zoomin|hblur|squeezeh|squeezev|diagtl|hlwind|coverleft|revealright|wipeleft|wiperight|wipeup|wipedown|fadeblack|fadewhite or null>","overlay":"<short Giphy search term, or null>","overlayKind":"<gif|sticker|null>","overlayPosition":"<br|bl|tr|tl|center|null>"}]} ' +
+    `Reply with ONLY JSON: {"segments":[{"source":<clip number starting at 1>,"start":<seconds>,"end":<seconds>,"effect":"<style slug or null>","speed":<number or null>,"reverse":<true or null>,"transition":"<${TRANSITION_HELP}|null>","overlay":"<short Giphy search term, or null>","overlayKind":"<gif|sticker|null>","overlayPosition":"<br|bl|tr|tl|center|null>"}]} ` +
     `— the parts to KEEP, in playing order, at most ${maxSegments} segments in total, each at least ${MIN_SEGMENT}s. ` +
     'Use seconds (numbers) for start and end. "source" is the clip number (1 for the first clip). ' +
     `Optional "effect" is one of these slugs, or null for no effect: ${STYLE_HELP}. ` +

@@ -1,5 +1,5 @@
-// Curated pointers into Eyecandy (https://eyecannndy.com). Descriptions and recipes are our own;
-// the card thumbnails in public/styles/ are trimmed MP4s transcoded from Eyecandy's demo GIFs.
+// The look deck. The first nine are curated pointers into Eyecandy (https://eyecannndy.com); the rest
+// are built in-house. The card thumbnails in public/styles/ are rendered from our own demo clip.
 export type Look = 'vhs' | 'bars'
 
 export type Style = { slug: string; name: string; summary: string; edit: string; tags: string[]; look?: Look }
@@ -25,7 +25,27 @@ export const ACCENTS: Record<string, string> = {
   'neon': '#FC087D',
   'spin': '#14B8A6',
   'zoom': '#EAB308',
+  'bloom': '#FFD166',
+  'vivid': '#00D4A0',
+  'teal-orange': '#0FA3B1',
+  'duotone': '#3B82F6',
+  'posterize': '#F97316',
+  'emboss': '#94A3B8',
+  'chroma-shift': '#E879F9',
+  'arctic': '#7DD3FC',
+  'matte': '#C4A484',
+  'negative': '#6366F1',
+  'vignette': '#475569',
 }
+
+/** Motion effects that only make sense while cutting: stateful frame tricks, not still looks. */
+export const MOTION_EFFECTS: { slug: string; name: string; summary: string }[] = [
+  { slug: 'punch-in', name: 'Punch in', summary: 'Snap zoom for emphasis' },
+  { slug: 'shake', name: 'Shake', summary: 'Handheld camera jitter' },
+  { slug: 'freeze-frame', name: 'Freeze frame', summary: 'Hold one frame still' },
+  { slug: 'flicker', name: 'Flicker', summary: 'Unstable lamp brightness' },
+  { slug: 'zoom-pulse', name: 'Zoom pulse', summary: 'Breathing push in and out' },
+]
 
 // Only the original nine looks are curated from Eyecandy; the rest are built in-house.
 const EYECANDY = new Set(['vhs', 'aspect-ratio-switch', 'fisheye', 'kaleidoscope', 'slit-scan', 'wigglegram', 'morphing', 'trip', 'void'])
@@ -53,6 +73,17 @@ export const STYLES: Style[] = [
   { slug: 'neon', name: 'Neon edges', summary: 'Glowing colour outlines', edit: 'Trace every edge, saturate it and cycle the hue so the lines pulse like neon.', tags: ['outline', 'cyberpunk', 'glow', 'club', 'rave', 'electric', 'neon'] },
   { slug: 'spin', name: 'Spin', summary: 'Rolling frame rotation', edit: 'Rotate the frame steadily on a black canvas for a dizzying spiral.', tags: ['rotate', 'rotation', 'dizzy', 'roll', 'falling', 'tilt', 'spinning', 'spin'] },
   { slug: 'zoom', name: 'Slow zoom', summary: 'Ken Burns push-in', edit: 'Creep slowly toward the centre of the frame for a documentary-style push.', tags: ['ken burns', 'push', 'dolly', 'drift', 'slow zoom', 'documentary', 'focus', 'zoom'] },
+  { slug: 'bloom', name: 'Bloom', summary: 'Soft highlight glow', edit: 'Blur a copy of the frame and screen it back for a bright halation glow around highlights.', tags: ['bloom', 'glow', 'halation', 'highlight', 'bright', 'light', 'haze', 'radiant'] },
+  { slug: 'vivid', name: 'Vivid', summary: 'Punchy colour clarity', edit: 'Sharpen fine detail, lift vibrance and deepen contrast for a crisp, poppy frame.', tags: ['vivid', 'sharp', 'clear', 'vibrant', 'crisp', 'clarity', 'vibrance', 'pop'] },
+  { slug: 'teal-orange', name: 'Teal & orange', summary: 'Blockbuster colour grade', edit: 'Push shadows toward teal and highlights toward orange for a cinematic colour split.', tags: ['teal', 'orange', 'grade', 'blockbuster', 'hollywood', 'cinema', 'complementary', 'split'] },
+  { slug: 'duotone', name: 'Duotone', summary: 'Two-colour gradient print', edit: 'Drop to grey and map the tones across a cool-shadow to warm-highlight duotone gradient.', tags: ['duotone', 'gradient', 'print', 'poster', 'graphic', 'two-tone', 'risograph', 'map'] },
+  { slug: 'posterize', name: 'Posterize', summary: 'Hard step colour bands', edit: 'Quantise each colour channel into five hard steps for screen-print banding.', tags: ['posterize', 'banding', 'quantize', 'comic', 'print', 'screenprint', 'pop', 'levels'] },
+  { slug: 'emboss', name: 'Emboss', summary: 'Carved metal relief', edit: 'Run a relief convolution and lift contrast so edges catch the light like stamped metal.', tags: ['emboss', 'relief', 'metal', 'chrome', 'silver', 'carved', 'stamp', 'bas'] },
+  { slug: 'chroma-shift', name: 'Chroma shift', summary: 'Lens colour fringing', edit: 'Offset the colour channels for an anamorphic red-cyan fringe around edges.', tags: ['chromatic', 'aberration', 'fringe', 'anamorphic', 'prism', 'lens', 'shift', 'separation'] },
+  { slug: 'arctic', name: 'Arctic', summary: 'Cold blue snow grade', edit: 'Cool every channel toward icy blue, flatten saturation, dust with fine snow and add a vignette.', tags: ['arctic', 'cold', 'ice', 'icy', 'winter', 'snow', 'blue', 'frozen'] },
+  { slug: 'matte', name: 'Matte film', summary: 'Faded film blacks', edit: 'Lift the blacks, mute the colour and add a touch of grain for a soft faded matte print.', tags: ['matte', 'faded', 'pastel', 'muted', 'analog', 'film', 'flat', 'dusty'] },
+  { slug: 'negative', name: 'Negative', summary: 'Inverted film colours', edit: 'Flip every channel to its negative and punch the contrast for a photographic inverse.', tags: ['negative', 'invert', 'inverted', 'opposite', 'xray', 'inverse', 'reversed', 'anti'] },
+  { slug: 'vignette', name: 'Vignette', summary: 'Darkened lens edges', edit: 'Draw the eye inward with a deep soft vignette and a small contrast lift.', tags: ['vignette', 'edges', 'dark', 'focus', 'spotlight', 'burn', 'frame', 'corner'] },
 ]
 
 // Keyword match, not a model. Swap this for your agent: same input, same output.

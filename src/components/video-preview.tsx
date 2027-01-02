@@ -9,8 +9,9 @@ import AiStatus from '@/components/ui/ai-status'
 import Scrubber from '@/components/scrubber'
 import StyleDeck from '@/components/style-deck'
 import FxCanvas from '@/components/fx-canvas'
-import { ACCENTS, STYLES, type Style } from '@/lib/styles'
+import { ACCENTS, MOTION_EFFECTS, STYLES, type Style } from '@/lib/styles'
 import { AgentError, boxPlayUrl, cutVideo, rememberPick, renderVideo, suggestAgent, transferVideo, type CutClip, type CutSegment, type CutStep } from '@/lib/agent'
+import { loadRoom, markSynced, requestDurableStorage, saveClips, saveResultBlob, saveRoom, type StoredClip, type StoredRoom } from '@/lib/persist'
 import { cn } from '@/lib/utils'
 
 const BLUE = '#1A73F2'
@@ -25,6 +26,8 @@ type Job = {
   error?: string
   setupUrl?: string
   url?: string
+  /** Remote result URL (AI restyle) — replayed directly after a reload. */
+  remoteUrl?: string
   download?: string
   /** One line per rendered scene, e.g. "Clip 2 · 0:02–0:05 · VHS · 0.5× speed". */
   segments?: string[]
@@ -34,6 +37,8 @@ type Job = {
   /** Overlay phrases the agent asked for but could not find. */
   missingGifs?: string[]
   shareUrl?: string
+  /** The clips changed after this edit was made, so it no longer reflects the room. */
+  stale?: boolean
   /** Id of the stored edit in Box, played back through the agent's /box route. */
   boxFileId?: string
   boxError?: string
@@ -260,6 +265,9 @@ const isVideoFile = (file: File) => file.type.startsWith('video/') || VIDEO_EXT.
 /** A clip in the edit, in the order the agent receives it. */
 type Clip = { id: number; kind: 'file' | 'youtube' | 'link'; value: string; name: string; file?: File; duration?: number }
 
+const clipSignature = (clip: Clip): string =>
+  clip.kind === 'file' && clip.file ? `file:${clip.name}:${clip.file.size}:${clip.duration ?? ''}` : `${clip.kind}:${clip.value}`
+
 /** A timestamp suggestion shown while the caret sits on something like "0:52". */
 type TimeOption = { key: string; label: string; detail: string; insert: string; from: number; to: number; tone?: 'pick' | 'muted' }
 
@@ -379,14 +387,45 @@ const TRANSITION_OPTIONS: [string, string][] = [
   ['wipedown', 'Wipe down'],
   ['fadeblack', 'Fade to black'],
   ['fadewhite', 'Fade to white'],
+  ['circlecrop', 'Circle crop'],
+  ['rectcrop', 'Rectangle crop'],
+  ['distance', 'Distance'],
+  ['fadegrays', 'Fade to grey'],
+  ['fadefast', 'Quick fade'],
+  ['fadeslow', 'Slow fade'],
+  ['smoothup', 'Glide up'],
+  ['smoothdown', 'Glide down'],
+  ['vertopen', 'Vertical open'],
+  ['vertclose', 'Vertical close'],
+  ['horzopen', 'Horizontal open'],
+  ['horzclose', 'Horizontal close'],
+  ['diagtr', 'Diagonal top right'],
+  ['diagbl', 'Diagonal bottom left'],
+  ['diagbr', 'Diagonal bottom right'],
+  ['hlslice', 'Slice left'],
+  ['hrslice', 'Slice right'],
+  ['vuslice', 'Slice up'],
+  ['vdslice', 'Slice down'],
+  ['wipetl', 'Wipe top-left'],
+  ['wipetr', 'Wipe top-right'],
+  ['wipebl', 'Wipe bottom-left'],
+  ['wipebr', 'Wipe bottom-right'],
+  ['hrwind', 'Blinds right'],
+  ['vuwind', 'Blinds up'],
+  ['vdwind', 'Blinds down'],
+  ['coverright', 'Cover right'],
+  ['coverup', 'Cover up'],
+  ['coverdown', 'Cover down'],
+  ['revealleft', 'Reveal left'],
+  ['revealup', 'Reveal up'],
+  ['revealdown', 'Reveal down'],
 ]
 
 const TRANSITION_NAMES = new Map(TRANSITION_OPTIONS)
 
 const EFFECT_OPTIONS: { slug: string; name: string; kind: 'effect' | 'transition' }[] = [
   ...STYLES.map((s) => ({ slug: s.slug, name: s.name, kind: 'effect' as const })),
-  { slug: 'punch-in', name: 'Punch in', kind: 'effect' as const },
-  { slug: 'shake', name: 'Shake', kind: 'effect' as const },
+  ...MOTION_EFFECTS.map((m) => ({ slug: m.slug, name: m.name, kind: 'effect' as const })),
   ...TRANSITION_OPTIONS.map(([slug, name]) => ({ slug, name: `${name} transition`, kind: 'transition' as const })),
 ]
 
@@ -430,7 +469,7 @@ function splitReference(prompt: string): { instruction: string; reference?: stri
 }
 
 const CUT_INTENT =
-  /\b(cut|cuts|cutting|trim|trims|trimming|clip|clips|clipping|keep|keeps|remove|removes|drop|skip|take|only|last|first|montage|supercut|highlight|highlights|reel|trailer|edit|edits|editing|b-?roll|b-rolls|jump[- ]?cuts?|slow[- ]?mo|slow[- ]?motion|speed|speeds|faster|reverse|reversed|rewind|loop|transition|transitions|dissolve|whip|wipe|wipes|flash|fade|fades|iris|radial|circle ?open|circle ?close|slide|slides|squeeze|blinds|diagonal|cover|reveal|smooth ?left|smooth ?right|shake|shaky|jitter|handheld|punch[- ]?in|zoom|snap zoom|ken burns|slow zoom|push[- ]?in|dolly|spin|spinning|rotate|rotation|swirl|vhs|fisheye|kaleido\w*|glitch\w*|slit[- ]?scan|wiggle\w*|morph\w*|trippy|trip|void|monochrome|black and white|grayscale|grey?s?cale|noir|sepia|vintage|film grain|film look|super ?8|8 ?mm|golden hour|warm|sunset|dream\w*|glow|hazy|night[- ]?vision|thermal|infrared|heat|pixel\w*|8[- ]?bit|mosaic|sketch|pencil|comic|cartoon|line ?art|drawing|neon|cyberpunk|gif|gifs|giphy|sticker|stickers|meme|emoji|overlay|aspect[- ]?ratio|letterbox|combine|join|together|merge|both|all clips|use all|match the (cuts|edit|pacing|rhythm)|same (cuts|edit|pacing|rhythm)|re-?order|reorder|punched? in)\b/i
+  /\b(cut|cuts|cutting|trim|trims|trimming|clip|clips|clipping|keep|keeps|remove|removes|drop|skip|take|only|last|first|montage|supercut|highlight|highlights|reel|trailer|edit|edits|editing|b-?roll|b-rolls|jump[- ]?cuts?|match[- ]?cut|smash[- ]?cut|cutaway|cross[- ]?cut\w*|cut on (the )?action|speed[- ]?ramp\w*|beat[- ]?(?:sync\w*|match\w*)|slow[- ]?mo|slow[- ]?motion|speed|speeds|faster|reverse|reversed|rewind|loop|transition|transitions|dissolve|crossfade|whip|wipe|wipes|flash|fade|fades|iris|radial|circle ?open|circle ?close|circle ?crop|rect(?:angle)? ?crop|distance|slide|slides|squeeze|blinds|diagonal|cover\w*|reveal\w*|smooth ?(?:left|right|up|down)|(?:horz|vert)+(?:open|close)|slice|glide|snap fade|quick fade|slow fade|fade to gr[ae]y|freeze[- ]?frame|flicker\w*|zoom[- ]?pulse|breathing zoom|shake|shaky|jitter|handheld|punch[- ]?in|zoom|snap zoom|ken burns|slow zoom|push[- ]?in|dolly|spin|spinning|rotate|rotation|swirl|vhs|fisheye|kaleido\w*|glitch\w*|slit[- ]?scan|wiggle\w*|morph\w*|trippy|trip|void|monochrome|black and white|grayscale|grey?s?cale|noir|sepia|vintage|film grain|film look|super ?8|8 ?mm|golden hour|warm|sunset|dream\w*|glow|hazy|night[- ]?vision|thermal|infrared|heat|pixel\w*|8[- ]?bit|mosaic|sketch|pencil|comic|cartoon|line ?art|drawing|neon|cyberpunk|bloom|vivid|teal|duotone|two[- ]tone|posteriz\w*|banding|emboss\w*|relief|chroma\w*|fring\w*|arctic|icy|winter|matte|faded|pastel|negative|inverted|x-?ray|vignette|dark (?:edges|corners)|gif|gifs|giphy|sticker|stickers|meme|emoji|overlay|aspect[- ]?ratio|letterbox|combine|join|together|merge|both|all clips|use all|match the (cuts|edit|pacing|rhythm)|same (cuts|edit|pacing|rhythm)|re-?order|reorder|punched? in)\b/i
 
 const CLOCK = /\b\d{1,2}:\d{2}\b/
 
@@ -442,8 +481,8 @@ function effectLabel(slug?: string): string | null {
   if (!slug) return null
   const known = STYLES.find((s) => s.slug === slug)
   if (known) return known.name
-  if (slug === 'punch-in') return 'Punch in'
-  if (slug === 'shake') return 'Shake'
+  const motion = MOTION_EFFECTS.find((m) => m.slug === slug)
+  if (motion) return motion.name
   return slug
 }
 
@@ -494,6 +533,13 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
   const [cuttingNow, setCuttingNow] = useState(false)
   const [steps, setSteps] = useState<CutStep[]>([])
   const stepsList = useRef<HTMLOListElement>(null)
+  // whether the stage shows the finished edit instead of the live source clip
+  const [showResult, setShowResult] = useState(false)
+  // the room is rehydrated from IndexedDB once, then written back as it changes
+  const [hydrated, setHydrated] = useState(false)
+  const pendingWrite = useRef<(() => void) | null>(null)
+  const quotaWarned = useRef(false)
+  const durableAsked = useRef(false)
   // the "@..." the caret currently sits in, if any
   const [mention, setMention] = useState<{ start: number; query: string; index: number } | null>(null)
   // a time being typed, e.g. "0:52", and the timestamp card shown for it
@@ -536,22 +582,13 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
     return list
   }, [text, clock])
 
-  // previews stay in the browser until you render or restyle the clip
-  const clearResult = () => {
-    runRef.current += 1
-    if (resultUrl.current) {
-      URL.revokeObjectURL(resultUrl.current)
-      resultUrl.current = ''
-    }
-    setJob(null)
-    setCuttingNow(false)
-    setSteps([])
-  }
-
+  // Adding, removing or reordering clips only changes which source clip the
+  // stage previews; a finished edit and an in-flight cut are left untouched so
+  // editing the room never throws away the result you are about to download.
   const selectClip = (id: number) => {
     if (id === activeId) return
     if (!clips.some((clip) => clip.id === id)) return
-    clearResult()
+    setShowResult(false)
     setNote('')
     setState(EMPTY)
     setActiveId(id)
@@ -592,7 +629,7 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
     else notes.push(`Added ${added.length} clips`)
     if (dupes) notes.push(`${dupes} duplicate${dupes === 1 ? '' : 's'} skipped`)
     if (fresh.length > take.length) notes.push(`only ${MAX_CLIPS} fit at once`)
-    clearResult()
+    if (!cuttingNow) setShowResult(false)
     setNote(notes.join(' · '))
     setState(EMPTY)
     setClips((prev) => [...prev, ...added])
@@ -608,7 +645,8 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
       next.splice(toIndex, 0, moved)
       return next
     })
-    clearResult()
+    // the next cut will follow the new order; a finished edit stays available
+    setJob((current) => (current?.kind === 'cut' && current.status === 'cut' ? { ...current, stale: true } : current))
   }
 
   const addLink = (link: Omit<Source, 'key'>) => {
@@ -628,7 +666,7 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
       }
     }
     const clip: Clip = { id: ++clipSeq.current, kind: link.kind, value: link.value, name }
-    clearResult()
+    if (!cuttingNow) setShowResult(false)
     setNote('')
     setState(EMPTY)
     setClips((prev) => [...prev, clip])
@@ -644,7 +682,7 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
     setClips(next)
     if (activeId === id) {
       const neighbour = next[index] ?? next[index - 1] ?? null
-      clearResult()
+      if (!cuttingNow) setShowResult(false)
       setNote('')
       setState(EMPTY)
       setActiveId(neighbour ? neighbour.id : null)
@@ -672,6 +710,147 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
       URL.revokeObjectURL(resultUrl.current)
     }
   }, [])
+
+  // --- persistence: the room survives reloads, tab crashes and phone sleeps ---
+
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      const snap = await loadRoom()
+      if (cancelled) return
+      const room = snap.room
+      if (room) {
+        const stored = new Map(snap.clips.map((clip) => [clip.id, clip]))
+        const ordered: StoredClip[] = []
+        for (const id of room.clipOrder) {
+          const clip = stored.get(id)
+          if (clip) {
+            ordered.push(clip)
+            stored.delete(id)
+          }
+        }
+        // any clip written after the room record (crash mid-save) is kept at the end
+        for (const clip of snap.clips) if (stored.has(clip.id)) ordered.push(clip)
+        const restored: Clip[] = ordered.map((clip) => {
+          if (clip.kind === 'file' && clip.blob) {
+            const type = clip.blob.type || 'video/mp4'
+            const file = new File([clip.blob], clip.name, { type })
+            return { id: clip.id, kind: 'file', value: URL.createObjectURL(file), name: clip.name, file, duration: clip.duration }
+          }
+          return { id: clip.id, kind: clip.kind, value: clip.value, name: clip.name, duration: clip.duration }
+        })
+        clipSeq.current = restored.reduce((max, clip) => Math.max(max, clip.id), 0)
+        if (restored.length > 0) {
+          setClips(restored)
+          const chosen = restored.find((clip) => clip.id === room.activeId) ?? restored[0]
+          setActiveId(chosen.id)
+        }
+        if (room.text) setText(room.text)
+        const savedStyle = room.styleSlug ? STYLES.find((s) => s.slug === room.styleSlug) ?? null : null
+        if (savedStyle) setStyle(savedStyle)
+        if (Array.isArray(room.steps) && room.steps.length > 0) setSteps(room.steps as CutStep[])
+        if (room.job) {
+          const saved = room.job as unknown as Job
+          const settled = saved.status === 'rendered' || saved.status === 'transferred' || saved.status === 'cut'
+          if (saved.kind !== 'transfer' && settled && snap.resultBlob) {
+            const url = URL.createObjectURL(snap.resultBlob)
+            resultUrl.current = url
+            setJob({ ...saved, url })
+            setShowResult(true)
+          } else if (saved.kind === 'transfer' && saved.status === 'transferred' && saved.remoteUrl && /^https?:\/\//i.test(saved.remoteUrl)) {
+            setJob({ ...saved, url: saved.remoteUrl, remoteUrl: saved.remoteUrl })
+            setShowResult(true)
+          } else if (saved.status === 'rendering' || saved.status === 'transferring' || saved.kind === 'cut') {
+            // an unfinished run cannot be resumed, and a finished one lost its video
+            setJob(null)
+            setCuttingNow(false)
+            setSteps([])
+            setNote('Your last edit was interrupted when the page reloaded — your clips are still here, run it again.')
+          } else {
+            setJob(saved)
+          }
+        }
+        // stored clips carry Blobs (not Files), so sync signatures from the stored copies
+        markSynced(snap.clips.filter((clip) => restored.some((r) => r.id === clip.id)))
+      }
+      setHydrated(true)
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  // a signature of each clip's bytes + name + length, so editing the prompt or
+  // reordering never rewrites the videos into IndexedDB
+  useEffect(() => {
+    if (!hydrated) return
+    const write = () => {
+      const list = clipsRef.current
+      const signatures = new Map<number, string>()
+      const stored: StoredClip[] = list.map((clip) => {
+        signatures.set(clip.id, clipSignature(clip))
+        if (clip.kind === 'file' && clip.file) return { id: clip.id, kind: 'file', value: '', name: clip.name, duration: clip.duration, blob: clip.file }
+        return { id: clip.id, kind: clip.kind, value: clip.value, name: clip.name, duration: clip.duration }
+      })
+      let jobMeta: Record<string, unknown> | null = null
+      if (job) {
+        const copy: Record<string, unknown> = { ...job }
+        delete copy.url
+        // a remote restyle can be replayed after a reload; local object URLs cannot
+        if (job.remoteUrl) copy.url = job.remoteUrl
+        jobMeta = copy
+      }
+      const room: StoredRoom = {
+        clipOrder: list.map((clip) => clip.id),
+        activeId,
+        text,
+        styleSlug: style?.slug ?? null,
+        job: jobMeta,
+        steps: steps as unknown[],
+      }
+      void (async () => {
+        if (!durableAsked.current && list.length > 0) {
+          durableAsked.current = true
+          requestDurableStorage()
+        }
+        const [clipsOk, roomOk] = await Promise.all([saveClips(stored, signatures), saveRoom(room)])
+        if ((!clipsOk || !roomOk) && !quotaWarned.current) {
+          quotaWarned.current = true
+          setNote("This browser's storage is full, so this edit may not survive a reload. Remove a clip or finish it first.")
+        }
+      })()
+    }
+    const timer = window.setTimeout(() => {
+      write()
+      pendingWrite.current = null
+    }, 350)
+    pendingWrite.current = write
+    return () => window.clearTimeout(timer)
+  }, [hydrated, clips, activeId, text, style, job, steps])
+
+  // flush a pending write when the tab is hidden or closed, and warn before
+  // leaving mid-cut (the upload would be lost)
+  useEffect(() => {
+    const flush = () => {
+      if (document.visibilityState === 'hidden' && pendingWrite.current) {
+        pendingWrite.current()
+        pendingWrite.current = null
+      }
+    }
+    const leave = (event: BeforeUnloadEvent) => {
+      if (!cuttingNow) return
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('pagehide', flush)
+    document.addEventListener('visibilitychange', flush)
+    window.addEventListener('beforeunload', leave)
+    return () => {
+      window.removeEventListener('pagehide', flush)
+      document.removeEventListener('visibilitychange', flush)
+      window.removeEventListener('beforeunload', leave)
+    }
+  }, [cuttingNow])
 
   useEffect(() => {
     const el = stepsList.current
@@ -810,6 +989,8 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
       resultUrl.current = ''
     }
     setSteps([])
+    setShowResult(false)
+    void saveResultBlob(null)
     const slug = style.slug
     const name = style.name
     setJob({ kind: 'render', status: 'rendering' })
@@ -818,7 +999,9 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
       if (run !== runRef.current) return
       const url = URL.createObjectURL(blob)
       resultUrl.current = url
+      setShowResult(true)
       setJob({ kind: 'render', status: 'rendered', detail: name, url, download: `clippity-${slug}.mp4` })
+      void saveResultBlob(blob)
     } catch (err) {
       if (run !== runRef.current) return
       setJob({ kind: 'render', status: 'error', error: err instanceof Error ? err.message : 'The render failed.' })
@@ -837,13 +1020,18 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
     }
     setSteps([])
     setNote('')
+    setShowResult(false)
+    void saveResultBlob(null)
     setJob({ kind: 'transfer', status: 'transferring' })
     try {
       const video = localFile ? await readAsDataUri(localFile) : directUrl
       if (run !== runRef.current) return
       const result = await transferVideo({ video, style: style?.slug, prompt: typed || undefined })
       if (run !== runRef.current) return
-      setJob({ kind: 'transfer', status: 'transferred', detail: result.model, url: result.video, download: 'clippity-ai.mp4' })
+      const remote = /^https?:\/\//i.test(result.video) ? result.video : undefined
+      void saveResultBlob(null)
+      setShowResult(true)
+      setJob({ kind: 'transfer', status: 'transferred', detail: result.model, url: result.video, remoteUrl: remote, download: 'clippity-ai.mp4' })
     } catch (err) {
       if (run !== runRef.current) return
       const setupUrl = err instanceof AgentError ? err.setupUrl : undefined
@@ -866,6 +1054,8 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
     setNote('')
     setSteps([])
     setCuttingNow(true)
+    setShowResult(false)
+    void saveResultBlob(null)
     setJob({ kind: 'cut', status: 'cutting' })
     const payload: CutClip[] = clips.map((clip) => {
       if (clip.file) return { file: clip.file, name: clip.name }
@@ -898,6 +1088,8 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
       if (result.cuts?.length) parts.push(`matched ${result.cuts.length} cuts in the reference`)
       else if (result.source === 'reference') parts.push('matched the reference rhythm')
       parts.push(`${seconds}s`)
+      void saveResultBlob(result.blob)
+      setShowResult(true)
       setJob({
         kind: 'cut',
         status: 'cut',
@@ -908,7 +1100,8 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
         recipes: result.recipes?.slice(0, 4).map((recipe) => recipe.name),
         picks: result.picks?.map(({ term, id, title, kind }) => ({ term, id, title, kind })),
         missingGifs: Array.from(new Set(result.segments.filter((segment) => segment.overlay && !result.picks?.some((pick) => pick.term.toLowerCase() === segment.overlay!.toLowerCase())).map((segment) => segment.overlay!))),
-        shareUrl: result.shareUrl ?? result.boxUrl,
+        // only a real Box shared link; the "Open in Box" button plays via the agent's /box route
+        shareUrl: result.shareUrl,
         boxFileId: result.boxFileId,
         boxError: result.boxError,
         boxSetupUrl: result.boxSetupUrl,
@@ -994,7 +1187,8 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
   const seekable = ready && state.duration > 0
   // live looks only on direct files, so nothing is drawn over YouTube's player
   // the finished edit plays in the stage in place of the source clip
-  const shown = job?.url && (job.status === 'rendered' || job.status === 'transferred' || job.status === 'cut') ? job.url : ''
+  const finished = Boolean(job && job.url && (job.status === 'rendered' || job.status === 'transferred' || job.status === 'cut'))
+  const shown = finished && showResult && job?.url ? job.url : ''
   const live = ready && active?.kind === 'file' && !shown
   const Player = active?.kind === 'youtube' ? YouTubePlayer : FilePlayer
   const hint = state.error || note || (style && active?.kind === 'youtube' ? 'Live looks work on direct video files only.' : '')
@@ -1433,8 +1627,16 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
         </div>
 
         {/* the finished edit is shown above, in the stage, so the room doesn't stretch */}
-        {job?.url && (job.status === 'rendered' || job.status === 'transferred' || job.status === 'cut') && (
+        {finished && job && (
           <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={SWAP} className="space-y-2">
+            {!showResult && (
+              <p className="text-center text-[11px] leading-relaxed font-medium text-[#868593]">
+                {job.stale ? 'Your clips changed since this edit was made — it stays here until you run the next one.' : 'Your edit is ready.'}{' '}
+                <button type="button" onClick={() => setShowResult(true)} className="font-semibold text-black underline decoration-dotted underline-offset-2 dark:text-white">
+                  Show it in the stage
+                </button>
+              </p>
+            )}
             {job.kind === 'cut' && job.segments && job.segments.length > 0 && (
               <div className="space-y-1.5">
                 <div className="flex flex-wrap justify-center gap-1.5">
@@ -1483,7 +1685,7 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
             )}
             <div className="flex flex-wrap items-center justify-center gap-2">
               <a
-                href={job.kind === 'cut' && job.boxFileId ? boxPlayUrl(job.boxFileId, Boolean(job.download)) : job.url}
+                href={job.kind === 'cut' && job.boxFileId ? boxPlayUrl(job.boxFileId, true) : job.url}
                 download={job.download}
                 target={job.download ? undefined : '_blank'}
                 rel={job.download ? undefined : 'noreferrer'}
@@ -1491,20 +1693,42 @@ export default function VideoPreview({ suggest = suggestAgent, demo }: Props) {
               >
                 {job.download ? 'Download MP4' : 'Open MP4'}
               </a>
-              {job.kind === 'cut' && job.shareUrl && (
-                <a href={job.shareUrl} target="_blank" rel="noreferrer" className="rounded-full bg-[#1A73F2] px-4 py-1.5 text-[13px] font-semibold text-white">
+              {job.kind === 'cut' && job.boxFileId && (
+                <a
+                  href={boxPlayUrl(job.boxFileId)}
+                  target="_blank"
+                  rel="noreferrer"
+                  title="Plays straight from Box in your browser — no Box account needed"
+                  className="rounded-full bg-[#1A73F2] px-4 py-1.5 text-[13px] font-semibold text-white"
+                >
                   Open in Box
+                </a>
+              )}
+              {job.kind === 'cut' && job.shareUrl && (
+                <a
+                  href={job.shareUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  title="Box shared link, for sending to someone else"
+                  className="rounded-full border border-[#1A73F2]/30 px-4 py-1.5 text-[13px] font-semibold text-[#1A73F2]"
+                >
+                  Share link
                 </a>
               )}
               {job.kind === 'cut' && job.boxFileId && (
                 <span className="rounded-full bg-[#1A73F2]/10 px-3 py-1 text-[11px] font-semibold text-[#1A73F2]">Saved to Box</span>
               )}
             </div>
-            {job.kind === 'cut' && !job.shareUrl && (job.boxSetupUrl || job.boxError) && (
+            {job.kind === 'cut' && job.boxFileId && (
+              <p className="text-center text-[11px] leading-relaxed text-[#868593]">
+                {job.shareUrl ? 'Saved to Box and stored here. ' : ''}Open in Box plays the video from Box — anyone with the link can watch, no Box account needed.
+              </p>
+            )}
+            {job.kind === 'cut' && !job.boxFileId && (job.boxSetupUrl || job.boxError) && (
               <p className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-center text-[11px] leading-relaxed text-[#868593]">
                 {job.boxSetupUrl && (
                   <a href={job.boxSetupUrl} target="_blank" rel="noreferrer" className="font-semibold underline decoration-dotted underline-offset-2 hover:text-black dark:hover:text-white">
-                    Connect Box for share links
+                    Connect Box so edits are saved there too
                   </a>
                 )}
                 {job.boxError && <span>{job.boxSetupUrl ? `· ${job.boxError}` : `Box: ${job.boxError}`}</span>}

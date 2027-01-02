@@ -55,6 +55,42 @@ export function boxPlayUrl(fileId: string, download = false): string {
   return `${agentUrl()}/box/${encodeURIComponent(fileId)}${download ? '?download=1' : ''}`
 }
 
+/** Per-clip upload cap the agent enforces (80 MB), shown before a long upload starts. */
+export const MAX_CLIP_BYTES = 80 * 1024 * 1024
+export const MAX_TOTAL_BYTES = MAX_CLIP_BYTES * 8
+
+function mb(bytes: number): string {
+  return `${Math.round(bytes / (1024 * 1024))} MB`
+}
+
+/**
+ * Why a fetch to the agent failed. A network error from fetch is opaque, so ask
+ * the agent's `/health` once: if it answers, the connection dropped mid-flight;
+ * if it doesn't, the service is unreachable (offline, or local dev without the
+ * agent running). Returns a message the visitor can act on.
+ */
+async function unreachable(base: string, action: string): Promise<AgentError> {
+  const host = base ? base.replace(/^https?:\/\//, '').split('/')[0] : window.location.host
+  const local = !base || /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host)
+  let reachable = false
+  try {
+    const res = await fetch(`${base}/health`, { signal: AbortSignal.timeout(5000), cache: 'no-store' })
+    reachable = res.ok
+  } catch {
+    reachable = false
+  }
+  if (reachable) {
+    return new AgentError(`The connection to the agent dropped while it was ${action}. Nothing was lost — try again.`, 0)
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return new AgentError(`You're offline. Reconnect and try again — the agent at ${host} can't be reached.`, 0)
+  }
+  const hint = local
+    ? 'The local agent at :8787 is not running. Start it with "npm run dev" in the agent folder, or point the app at the deployed agent.'
+    : `${host} is not answering right now. It may be waking up or restarting — wait a moment and try again, and check your connection.`
+  return new AgentError(`Couldn't reach the agent. ${hint}`, 0)
+}
+
 export async function suggestAgent(prompt: string): Promise<Style[]> {
   const base = agentUrl()
   // Same-origin: the Vite dev proxy (or a static host) serves /suggest. When
@@ -101,11 +137,14 @@ export async function renderVideo(file: File, slug: string): Promise<Blob> {
   const form = new FormData()
   form.append('file', file, file.name || 'clip')
   form.append('slug', slug)
+  if (file.size > MAX_CLIP_BYTES) {
+    throw new AgentError(`"${file.name}" is ${mb(file.size)} — too large to render. Keep uploads under ${mb(MAX_CLIP_BYTES)}.`, 413)
+  }
   let res: Response
   try {
     res = await fetch(`${base}/render`, { method: 'POST', body: form })
   } catch {
-    throw new AgentError("Couldn't reach the render service. Check your connection.", 0)
+    throw await unreachable(base, 'rendering')
   }
   if (!res.ok) throw await readError(res, 'The render failed.')
   return res.blob()
@@ -191,6 +230,8 @@ function base64ToBlob(b64: string, type: string): Blob {
 }
 
 function toResult(ev: Record<string, unknown>): CutResult {
+  // `boxUrl` is the agent's own playback proxy (/box/<id>) — it plays with no Box
+  // account. `shareUrl` is only ever a real Box shared link.
   const boxUrl = typeof ev.boxUrl === 'string' ? ev.boxUrl : typeof ev.downloadUrl === 'string' ? ev.downloadUrl : undefined
   return {
     blob: base64ToBlob(String(ev.mp4 ?? ''), typeof ev.mime === 'string' ? ev.mime : 'video/mp4'),
@@ -225,6 +266,20 @@ export async function cutVideo(input: {
 }): Promise<CutResult> {
   const base = agentUrl()
   const { clips, instruction, reference, onProgress } = input
+  // Check the upload limits before spending minutes sending a file the agent
+  // will refuse (or a connection that will time out halfway).
+  let total = 0
+  for (const clip of clips) {
+    if (!clip.file) continue
+    total += clip.file.size
+    if (clip.file.size > MAX_CLIP_BYTES) {
+      const name = clip.name || clip.file.name || 'That clip'
+      throw new AgentError(`"${name}" is ${mb(clip.file.size)} — too large to edit. Keep each clip under ${mb(MAX_CLIP_BYTES)}; trim it first or pick a shorter one.`, 413)
+    }
+  }
+  if (total > MAX_TOTAL_BYTES) {
+    throw new AgentError(`Those clips add up to ${mb(total)} — too large to upload together (limit ${mb(MAX_TOTAL_BYTES)}). Remove one or try shorter clips.`, 413)
+  }
   let res: Response
   try {
     if (clips.some((clip) => clip.file)) {
@@ -249,9 +304,14 @@ export async function cutVideo(input: {
       })
     }
   } catch {
-    throw new AgentError("Couldn't reach the agent. Check your connection.", 0)
+    throw await unreachable(base, 'taking your upload')
   }
-  if (!res.ok) throw await readError(res, 'The cut failed.')
+  if (!res.ok) {
+    const err = await readError(res, 'The cut failed.')
+    if (res.status === 413 && !/too large|MB/.test(err.message)) err.message = `Your upload is too large for the agent. Keep each clip under ${mb(MAX_CLIP_BYTES)} and the total under ${mb(MAX_TOTAL_BYTES)}.`
+    if (res.status === 404 && !base) err.message = 'The agent is not answering on this address (404). In local dev, start it with "npm run dev" in the agent folder.'
+    throw err
+  }
 
   const type = res.headers.get('content-type') || ''
   if (type.includes('application/json')) {
@@ -283,20 +343,32 @@ export async function cutVideo(input: {
   }
 
   let result: CutResult | undefined
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    let nl = buffer.indexOf('\n')
-    while (nl >= 0) {
-      result = handle(buffer.slice(0, nl)) ?? result
-      buffer = buffer.slice(nl + 1)
-      nl = buffer.indexOf('\n')
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      let nl = buffer.indexOf('\n')
+      while (nl >= 0) {
+        result = handle(buffer.slice(0, nl)) ?? result
+        buffer = buffer.slice(nl + 1)
+        nl = buffer.indexOf('\n')
+      }
     }
+    buffer += decoder.decode()
+    if (buffer.trim()) result = handle(buffer) ?? result
+  } catch (err) {
+    if (err instanceof AgentError) throw err
+    // The stream broke mid-edit (restart, sleep, dropped connection). The
+    // agent keeps rendering server-side, so tell the visitor what to do next.
+    throw await unreachable(base, 'editing the clip')
   }
-  buffer += decoder.decode()
-  if (buffer.trim()) result = handle(buffer) ?? result
-  if (!result) throw new AgentError('The agent stopped before the edit was finished. Try again.', 502)
+  if (!result) {
+    throw new AgentError(
+      'The agent stopped before the edit was finished. It may have restarted — try again, it usually finishes on the second run.',
+      502,
+    )
+  }
   return result
 }
 
@@ -324,7 +396,7 @@ export async function transferVideo(input: {
       body: JSON.stringify(input),
     })
   } catch {
-    throw new AgentError("Couldn't reach the agent. Check your connection.", 0)
+    throw await unreachable(base, 'restyling the clip')
   }
   if (!res.ok) throw await readError(res, 'Failed to restyle the clip.')
   return (await res.json()) as TransferResult

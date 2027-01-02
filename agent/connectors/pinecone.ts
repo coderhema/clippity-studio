@@ -132,8 +132,9 @@ export async function recall(prompt: string, topK = 5): Promise<Recall[]> {
 }
 
 /**
- * The clipping-style library. The nine catalogued looks are joinable effects;
- * the technique recipes are the editing moves the agent knows how to carry out
+ * The clipping-style library. Every catalogued look (STYLES) is a joinable
+ * picture grade, and the motion effects + technique recipes are the editing
+ * moves the agent knows how to carry out
  * ("cut on the beat", "B-roll intercut", "whip-pan recap", ...). They live in
  * the `clippity-styles` Pinecone namespace as embedded passages so a loose
  * request recalls the closest techniques for the planner.
@@ -294,6 +295,91 @@ export const RECIPES: StyleRecipe[] = [
     recipe:
       'Vertical reframe: choose segments where the subject sits near the centre of frame and keep them short (1–3s) so the action survives a 9:16 or 1:1 crop.',
     tags: ['vertical', '9:16', 'square', 'tiktok', 'reels', 'shorts', 'portrait', 'reframe'],
+  },
+  {
+    slug: 'freeze-frame',
+    name: 'Freeze frame',
+    summary: 'Hold one frame still',
+    edit: 'Freeze the picture on the scene’s most striking frame, then let time start again.',
+    recipe:
+      'Apply effect "freeze-frame" to the segment: the first frame is cloned into a still that holds for the whole segment, good for a comedic stop, a punchline or a “wait a second” beat. Follow it with a moving scene so the contrast lands.',
+    tags: ['freeze frame', 'freeze-frame', 'freeze', 'frozen', 'still', 'hold', 'pause', 'stop', 'comedy'],
+  },
+  {
+    slug: 'flicker',
+    name: 'Flicker',
+    summary: 'Unstable lamp brightness',
+    edit: 'Make the scene flicker like a failing bulb or projectors on the blink.',
+    recipe: 'Apply effect "flicker" to the segment: frame-by-frame brightness pulses like a failing lamp, good for horror, vintage projection, club scenes, glitches and haunted moments.',
+    tags: ['flicker', 'flickering', 'lamp', 'bulb', 'light', 'horror', 'unstable', 'projector', 'glitch'],
+  },
+  {
+    slug: 'zoom-pulse',
+    name: 'Zoom pulse',
+    summary: 'Breathing zoom in and out',
+    edit: 'Make the shot breathe with a slow pulsing zoom.',
+    recipe: 'Apply effect "zoom-pulse" to the segment: the frame slowly pushes in and out in a sine wave, giving a heartbeat, breathing feel for music drops, suspense and ambient moments.',
+    tags: ['zoom pulse', 'zoom-pulse', 'pulse', 'pulsing', 'breathing', 'heartbeat', 'throb', 'rhythmic zoom'],
+  },
+  {
+    slug: 'match-cut',
+    name: 'Match cut',
+    summary: 'Cut between matching shapes or actions',
+    edit: 'Cut from one clip to another where the shape, colour or motion lines up.',
+    recipe:
+      'Match cut: choose an end range in clip A and the start of the next segment in clip B whose silhouettes, colour or direction of motion line up, and join them with a hard cut so the two shots read as one continuous action. A very short dissolve can soften the join if requested.',
+    tags: ['match cut', 'match-cut', 'match', 'parallel', 'mirror', 'continuity', 'graphic match', 'shape'],
+  },
+  {
+    slug: 'smash-cut',
+    name: 'Smash cut',
+    summary: 'Abrupt shock cut into chaos or calm',
+    edit: 'Jolt the viewer with a sudden hard cut from quiet to loud (or loud to quiet).',
+    recipe: 'Smash cut: place a plain hard cut directly between two opposite-energy segments — a calm moment into the loudest hit (or the reverse) — and add a flash or zoom-pulse on the entering beat for maximum shock.',
+    tags: ['smash cut', 'smash-cut', 'abrupt', 'shock', 'jarring', 'sudden', 'jolt', 'hard cut', 'contrast'],
+  },
+  {
+    slug: 'cross-cut',
+    name: 'Cross-cutting',
+    summary: 'Alternate between two scenes happening at once',
+    edit: 'Interleave short stretches of two clips to suggest parallel action.',
+    recipe: 'Cross-cutting: alternate 1–2.5s segments from clip A and clip B in an A-B-A-B pattern, shortening the segments toward the climax so the two threads seem to race toward each other. Use hard cuts, or whip/flash on the switches for urgency.',
+    tags: ['cross cut', 'cross-cut', 'crosscut', 'cross cutting', 'parallel', 'intercut', 'alternate', 'meanwhile', 'interleave'],
+  },
+  {
+    slug: 'speed-ramp',
+    name: 'Speed ramp',
+    summary: 'Fast burst into slow-motion payoff',
+    edit: 'Rush through the setup at 2x and drop into slow motion on the highlight.',
+    recipe: 'Speed ramp: split the action into three adjacent segments — a 1.5–2.5x fast burst, then 0.4–0.5x slow motion on the peak moment, then back to 1x — and hard-cut between them; add "shake" or "punch-in" on the slow beat for impact.',
+    tags: ['speed ramp', 'speed-ramp', 'ramp', 'ramping', 'fast to slow', 'slow to fast', 'adrenaline', 'action', 'sport'],
+  },
+  {
+    slug: 'whip-transition-set',
+    name: 'Whip-transition set',
+    summary: 'Chain whip pans, flashes and zooms',
+    edit: 'Link scenes with a run of fast energetic transitions instead of soft dissolves.',
+    recipe:
+      'Energetic transition chain: set "transition": "whip" on quick moving cuts, "flash" on beat hits and "zoomin" or "circleopen" on reveals; keep each segment short (0.8–2s) so the transitions overlap the rhythm.',
+    tags: ['whip pan', 'whip transition', 'energetic', 'snappy', 'fast transitions', 'swish', 'zoom transition', 'circle open'],
+  },
+  {
+    slug: 'wipe-set',
+    name: 'Wipe transition set',
+    summary: 'Shaped, directional and geometric wipes',
+    edit: 'Use a shaped wipe — circle, rectangle, blinds, slice or corner wipe — to travel between scenes.',
+    recipe:
+      'Shaped wipes: "circlecrop"/"rectcrop" reveal through a growing shape; "hlslice"/"hrslice"/"vuslice"/"vdslice" sweep in stripes; "hlwind"/"hrwind"/"vuwind"/"vdwind" open like blinds; "wipetl"/"wipetr"/"wipebl"/"wipebr" wipe diagonally from each corner; "smoothup"/"smoothdown"/"vertopen"/"horzopen" glide or split open. Set the chosen slug as "transition" on the entering segment.',
+    tags: ['wipe', 'circle crop', 'rect crop', 'blinds', 'slice', 'corner wipe', 'shape wipe', 'reveal', 'split'],
+  },
+  {
+    slug: 'fade-set',
+    name: 'Fade set',
+    summary: 'Quick, slow, grey and white fades',
+    edit: 'Choose the pace and colour of a fade — snap, slow, to grey, to white or through black.',
+    recipe:
+      'Fade palette: "fadefast" (0.25s snap), "fadeslow" (0.7s gentle), "fadegrays" (through grey), "fadeblack" (through black), "fadewhite" (through white). Set as "transition" on the entering segment; slow fades suit endings and time passing, fast ones suit punchy beats.',
+    tags: ['fade', 'fade to grey', 'fade to gray', 'quick fade', 'slow fade', 'fade to white', 'fade through black', 'dissolve'],
   },
 ]
 

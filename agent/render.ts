@@ -6,7 +6,7 @@ import { normalizeEffect } from './cut-plan.js'
 import { STYLES } from './styles.js'
 
 /**
- * Real video editing: the nine catalogue looks, rendered with ffmpeg.
+ * Real video editing: the catalogue looks and motion effects, rendered with ffmpeg.
  *
  * Each style is a filter graph validated against ffmpeg (local 7.x and the
  * sprite's 8.x). One request = one clip + one slug; the clip is probed first so
@@ -193,6 +193,30 @@ export function styleChain(slug: string, w: number, h: number): string {
       return `rotate=a='t*1.4':c=black:ow=${w}:oh=${h},scale=${w}:${h}`
     case 'zoom':
       return `fps=${CUT_FPS},zoompan=z='min(zoom+0.002,1.4)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${w}x${h}:fps=${CUT_FPS}`
+    case 'bloom':
+      // blurred highlight copy screened back over the sharp frame
+      return `split[a][b];[b]gblur=sigma=14,eq=brightness=0.1:contrast=1.25[soft];[a][soft]blend=all_mode=screen:all_opacity=0.6,eq=saturation=1.2:contrast=1.05`
+    case 'vivid':
+      return `cas=strength=0.6,vibrance=intensity=0.9,eq=contrast=1.1:saturation=1.18`
+    case 'teal-orange':
+      return `colorbalance=rs=0.22:gs=0.04:bs=-0.20:rm=0.05:bm=0.06:rh=-0.18:gh=0.05:bh=0.28,eq=saturation=1.22:contrast=1.12:gamma=0.98`
+    case 'duotone':
+      return `format=rgb24,hue=s=0,curves=r='0/0.05 0.5/0.82 1/1':g='0/0.12 0.5/0.42 1/0.78':b='0/0.28 0.5/0.72 1/0.92',eq=saturation=1.15:contrast=1.08`
+    case 'posterize':
+      // five hard steps per channel
+      return `format=rgb24,lutrgb=r='floor(val/52)*52':g='floor(val/52)*52':b='floor(val/52)*52',eq=saturation=1.35:contrast=1.08`
+    case 'emboss':
+      return `format=rgb24,convolution='-2 -1 0 -1 1 1 0 1 2:-2 -1 0 -1 1 1 0 1 2:-2 -1 0 -1 1 1 0 1 2:0 0 0 0 1 0 0 0 0',format=yuv420p,eq=contrast=1.25:brightness=0.06:saturation=1.2`
+    case 'chroma-shift':
+      return `chromashift=cbh=10:crh=-10:cbv=2:crv=-2:edge=wrap,eq=saturation=1.25:contrast=1.08`
+    case 'arctic':
+      return `colorbalance=rs=-0.22:gs=-0.04:bs=0.26:rm=-0.08:bm=0.06:rh=-0.06:gh=0.03:bh=0.2,eq=saturation=0.9:contrast=1.12:brightness=0.02,noise=alls=6:allf=t+u,vignette=PI/5`
+    case 'matte':
+      return `curves=all='0/0.11 0.25/0.4 0.75/0.87 1/0.97',eq=saturation=0.82:contrast=0.98:brightness=0.02,noise=alls=5:allf=t+u`
+    case 'negative':
+      return `negate,eq=contrast=1.05:saturation=1.15`
+    case 'vignette':
+      return `vignette=PI/3.2,eq=contrast=1.06:saturation=1.05`
     default:
       throw new VideoError(422, `Unknown style "${slug}".`)
   }
@@ -300,6 +324,38 @@ const XFADE_SECONDS: Record<string, number> = {
   wipedown: 0.4,
   fadeblack: 0.5,
   fadewhite: 0.5,
+  circlecrop: 0.5,
+  rectcrop: 0.5,
+  distance: 0.5,
+  fadegrays: 0.5,
+  fadefast: 0.25,
+  fadeslow: 0.7,
+  smoothup: 0.35,
+  smoothdown: 0.35,
+  vertopen: 0.5,
+  vertclose: 0.5,
+  horzopen: 0.5,
+  horzclose: 0.5,
+  diagtr: 0.45,
+  diagbl: 0.45,
+  diagbr: 0.45,
+  hlslice: 0.4,
+  hrslice: 0.4,
+  vuslice: 0.4,
+  vdslice: 0.4,
+  wipetl: 0.4,
+  wipetr: 0.4,
+  wipebl: 0.4,
+  wipebr: 0.4,
+  hrwind: 0.5,
+  vuwind: 0.5,
+  vdwind: 0.5,
+  coverright: 0.4,
+  coverup: 0.4,
+  coverdown: 0.4,
+  revealleft: 0.4,
+  revealup: 0.4,
+  revealdown: 0.4,
 }
 /** Transitions built with ffmpeg's xfade blend; the others are filters on one piece. */
 const XFADE_KIND: Record<string, string> = { dissolve: 'fade', whip: 'smoothleft' }
@@ -339,6 +395,38 @@ export type CutTransition =
   | 'wipedown'
   | 'fadeblack'
   | 'fadewhite'
+  | 'circlecrop'
+  | 'rectcrop'
+  | 'distance'
+  | 'fadegrays'
+  | 'fadefast'
+  | 'fadeslow'
+  | 'smoothup'
+  | 'smoothdown'
+  | 'vertopen'
+  | 'vertclose'
+  | 'horzopen'
+  | 'horzclose'
+  | 'diagtr'
+  | 'diagbl'
+  | 'diagbr'
+  | 'hlslice'
+  | 'hrslice'
+  | 'vuslice'
+  | 'vdslice'
+  | 'wipetl'
+  | 'wipetr'
+  | 'wipebl'
+  | 'wipebr'
+  | 'hrwind'
+  | 'vuwind'
+  | 'vdwind'
+  | 'coverright'
+  | 'coverup'
+  | 'coverdown'
+  | 'revealleft'
+  | 'revealup'
+  | 'revealdown'
 export type CutSegment = {
   source?: number
   start: number
@@ -390,7 +478,7 @@ function atempo(speed: number): string {
   return parts.map((p) => `atempo=${p.toFixed(4)}`).join(',')
 }
 
-/** Extra look recipes beyond the nine catalogued styles, for b-roll energy. */
+/** Motion and stateful recipes beyond the catalogued looks, for b-roll energy. */
 function energyChain(slug: string, w: number, h: number): string | null {
   if (slug === 'punch-in') {
     // snap zoom over the first 24 frames, then hold
@@ -403,10 +491,28 @@ function energyChain(slug: string, w: number, h: number): string | null {
     const ch = h - pad * 2
     return `crop=${cw}:${ch}:x='${pad}+${pad - 2}*sin(n*2.1)':y='${pad}+${pad - 3}*sin(n*2.9+1.3)'`
   }
+  if (slug === 'freeze-frame') {
+    // hold the first frame for the whole segment
+    return `fps=${CUT_FPS},trim=end_frame=1,loop=loop=-1:size=1:start=0,setpts=N/(${CUT_FPS}*TB),fps=${CUT_FPS}`
+  }
+  if (slug === 'flicker') {
+    // unstable lamp: frame-by-frame brightness oscillation
+    return `eq=eval=frame:brightness='-0.1+0.16*sin(n*2.6)'`
+  }
+  if (slug === 'zoom-pulse') {
+    // breathing push: zoom swells and relaxes on a sine
+    return `scale=w='trunc(iw*(1.06+0.05*sin(n*0.3))/2)*2':h=-2:eval=frame,crop=${w}:${h}`
+  }
   return null
 }
 
 function effectChain(slug: string, w: number, h: number): string {
+  // bloom is the only look whose full chain splits the stream; a per-segment
+  // effect has to stay inside the single [0:v] label chain, so it gets a
+  // linear soft-glow recipe that gives the same halation without the blend.
+  if (slug === 'bloom') {
+    return `gblur=sigma=3,eq=brightness=0.08:contrast=1.12:saturation=1.16,unsharp=5:5:0.6:3:3:0.0`
+  }
   return energyChain(slug, w, h) ?? styleChain(slug, w, h)
 }
 

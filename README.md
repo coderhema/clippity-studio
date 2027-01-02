@@ -23,11 +23,11 @@ src/                        the Vite + React frontend (the editor UI)
 agent/                      the Node + Hono agent that turns a prompt into styles
   server.ts                 routes: /health, /suggest, /remember, /render, /transfer, /cut, /library
   agent.ts                  picks the chat connector + blends Pinecone style memory
-  render.ts                 real editing: 20 looks + effects, 28 transitions, speed/reverse, GIF/sticker overlays, multi-source cuts
+  render.ts                 real editing: 31 looks + 5 motion effects, 60 transitions, speed/reverse, GIF/sticker overlays, multi-source cuts
   cut-plan.ts               multi-clip planner: timestamps, @clip / @effect mentions, editing vocabulary, reference matching, LLM fallback
   source.ts                 fetches a link: direct video download, or yt-dlp for pages like YouTube
   connectors/nvidia.ts      Nemotron Lightning suggestions (key or Sprites gateway)
-  connectors/pinecone.ts    style memory + clipping-style library (26 recipes, embed, remember, recall, seed)
+  connectors/pinecone.ts    style memory + clipping-style library (58 recipes, embed, remember, recall, seed)
   connectors/box.ts         media storage in Box (upload, folder, playback proxy)
 connectors/giphy.ts       Giphy search + download for GIF and sticker overlays
   connectors/huggingface.ts AI restyling via Hugging Face Inference Providers (fal-ai queue, Wan 2.2 I2V)
@@ -91,11 +91,11 @@ calls its own origin, which is the same sprite URL.
   is not configured.
 - **`POST /render`** — *real* rendering. Multipart form with a video `file` and a
   `slug` from the catalogue; returns an H.264/AAC MP4 (`video/mp4`) rendered by
-  ffmpeg on the agent. Every one of the twenty looks has an ffmpeg filter graph
+  ffmpeg on the agent. Every one of the 31 looks has an ffmpeg filter graph
   (the original nine — VHS scanlines, fisheye lens, kaleidoscope tile, slit-scan
   smear, wigglegram wobble, morphing glow, trip zoom/colour drift, void
   vignette, cinema bars — plus dream, film, glitch, golden hour, neon, night
-  vision, pixelate, sketch, spin, thermal and zoom).
+  vision, pixelate, sketch, spin, thermal and zoom � plus bloom, vivid, teal-orange, duotone, posterize, emboss, chroma-shift, arctic, matte, negative and vignette).
   The clip is probed first: longest side capped at `RENDER_MAX_SIDE` (default
   1280), up to `RENDER_MAX_SECONDS` (default 30) kept, audio preserved. Errors
   are JSON `{ error }`: `422` for non-video/unknown slug, `413` over
@@ -129,8 +129,8 @@ calls its own origin, which is the same sprite URL.
     `files`, `url`, `urls`, `video`) still work. Direct `.mp4/.webm/.mov/...`
     links are downloaded straight; YouTube and other pages go through `yt-dlp`.
   - **Style library (Pinecone).** Before planning, the instruction is embedded
-    and matched against the `clippity-styles` namespace (26 recipes: the nine
-    looks plus techniques such as beat-synced cuts, montage, b-roll, jump
+    and matched against the `clippity-styles` namespace (58 recipes: the 31
+    looks plus techniques such as beat-synced cuts, montage, b-roll, match cut, smash cut, speed ramp, jump
     cuts, L/J-cuts, slow-mo drop, whip pan, flash cut, hook…). The top matches
     steer the plan and come back in `recipes`. When Pinecone is offline the same
     recipes are scored locally, so planning still works. `seedRecipes()` runs at
@@ -138,10 +138,8 @@ calls its own origin, which is the same sprite URL.
   - **Planner.** The instruction is parsed deterministically first: ranges
     (`0:02-0:05`, `0:07 to 0:09`, `1:20–1:30`, `90s`), drops ("cut out 0:02 to
     0:04" keeps the gaps), `first N seconds`, `last N minutes`, `from 0:10`;
-    `@clipN` targets and `@effect` mentions; effects (the 20 looks plus
-    `punch-in` and `shake`), speed, reverse, transitions (28 of them: cuts like
-    `dissolve`, `whip`, `flash`, `fade`, plus slide, blinds, squeeze, radial,
-    iris, cover, reveal, smooth left/right, zoom and more) and
+    `@clipN` targets and `@effect` mentions; effects (the 31 looks plus `punch-in`, `shake`, `freeze-frame`, `flicker` and `zoom-pulse`), speed, reverse, transitions (60 of them: cuts like
+    `dissolve`, `whip`, `flash`, `fade`, plus circle/rect crop, distance, fade to grey, quick/slow fade, slide, glide, blinds, slice, squeeze, radial, iris, corner wipes, vertical/horizontal open/close, cover, reveal, zoom and more) and
     montage/supercut/trailer keywords. GIF/sticker overlays are parsed too:
     *"add a gif of fire"*, *"giphy party parrot"*, *"sticker of a cat in the top
     right"* (positions: bottom-right default, bottom-left, top-right, top-left,
@@ -167,20 +165,22 @@ calls its own origin, which is the same sprite URL.
     overlayKind?, overlayPosition? }]`), `picks`, `source` (`parser` | `model` |
     `reference`), `clips` metadata and `cuts`.
   - **Box storage.** When Box is connected the finished MP4 is uploaded into
-    the `clippity` folder; the result carries `boxFileId` and `boxUrl` (the
-    `https://app.box.com/file/<id>` link). A shared link (`shareUrl`) is only
-    returned when a direct `BOX_TOKEN` is configured, because the Sprites Box
-    gateway allows list, create folder, upload and download but refuses
-    shared-link creation. Stored edits can be played or downloaded through the
-    agent's `GET /box/:id` proxy. Failures are reported as `boxError` and never
-    fail the edit. With Box not connected the result includes `boxSetupUrl`.
+    the `clippity` folder; the result carries `boxFileId` and `boxUrl`, which is
+    the agent's own `GET /box/<id>` playback URL (Range-capable, CORS-open) so
+    the finished edit plays in any browser without the viewer signing in to
+    Box. A shared Box link (`shareUrl`) is only returned when a direct
+    `BOX_TOKEN` is configured, because the Sprites Box gateway allows list,
+    create folder, upload and download but refuses shared-link creation.
+    Stored edits can be played or downloaded through the agent's `GET /box/:id`
+    proxy. Failures are reported as `boxError` and never fail the edit. With
+    Box not connected the result includes `boxSetupUrl`.
   - Limits: `CUT_MAX_SECONDS` (90 per source), `CUT_DOWNLOAD_MB` (150), one side
     capped at `RENDER_MAX_SIDE` (1280). **YouTube note:** YouTube blocks
     datacenter IPs ("Sign in to confirm you're not a bot"), so on the sprite
     YouTube links return a clear `422` — upload the file or use a direct video
     link instead.
 - **`GET /library`** — the clipping-style library: `{ enabled, namespace, recipes }`
-  with the 26 built-in recipes. **`POST /library`** (re)seeds them into the
+  with the 58 built-in recipes. **`POST /library`** (re)seeds them into the
   Pinecone `clippity-styles` namespace and returns `{ seeded }` (`seeded: 0`
   when Pinecone is not configured).
 - **`GET /box/:id`** — streams a finished edit stored in Box from the
@@ -213,7 +213,12 @@ planning, rendering scene by scene) in a live list with a moving cursor, and
 the finished cut plays with segment chips, the recipes used, the Giphy picks
 (thumbnail + term, opening the GIF), a download and, when Box is connected, a
 **Saved to Box** badge; **Download MP4** then fetches
-the stored copy through `/box/:id?download=1`. Sentences without a cut intent still
+the stored copy through `/box/:id?download=1`. While you edit, the room is kept
+in IndexedDB (`src/lib/persist.ts`): uploaded clips, the prompt state and the
+last result survive a reload or a return to the page, and durable storage is
+requested when available. If the agent cannot be reached the UI probes `/health`
+and says why (agent offline on `:8787`, transient sprite wake/restart, or an
+upload over the limit — 80 MB per file, 640 MB total). Sentences without a cut intent still
 go to `/suggest`. **Render this look** sends the active clip + selected style
 to `/render`; **Restyle with AI** sends it to `/transfer`.
 The look and transition cards sit in a collapsible deck (the header toggles it,
@@ -240,7 +245,7 @@ through the Sprites connector gateway. The service only needs the gateway bases:
 | `PINECONE_BASE_URL` | `https://api.sprites.dev/v1/gateway/pinecone/<id>` | Pinecone via connector gateway |
 | `PINECONE_INDEX` | `chit` | existing dense cosine index (1024) |
 | `PINECONE_NAMESPACE` | `clippity-memory` | memory namespace, leaves other data alone |
-| `PINECONE_STYLES_NAMESPACE` | `clippity-styles` | clipping-style library namespace (also holds the 26 seeded recipes) |
+| `PINECONE_STYLES_NAMESPACE` | `clippity-styles` | clipping-style library namespace (also holds the 58 seeded recipes) |
 | `PINECONE_RECIPE_MIN_SCORE` | `0.25` | minimum similarity for a library recipe to steer a plan |
 | `PINECONE_EMBED_MODEL` | `llama-text-embed-v2` | Pinecone-hosted embeddings (1024) |
 | `PINECONE_TIMEOUT_MS` | `8000` | Pinecone request timeout |
@@ -375,9 +380,11 @@ multipart with `attributes` before `file`) and downloading
 updating or deleting files, and the `/api/2.0/*` prefix — is refused with
 `403 endpoint is not supported by the Box connector`. So with only
 `BOX_GATEWAY_URL` there is no shareable Box link; results link to
-`https://app.box.com/file/<id>` (opens for the Box owner) and play through
-`/box/:id`. Set `BOX_TOKEN` to a direct Box token instead if shared links are
-needed. The connector's OAuth token expires after about an hour; if uploads
+`boxUrl` is the agent's `/box/<id>` proxy, which plays or downloads the edit
+in any browser without a Box account, so the result card's **Open in Box**
+button opens that stream directly and **Download MP4** fetches it through
+`/box/:id?download=1`. Set `BOX_TOKEN` to a direct Box token instead if
+shared links are needed. The connector's OAuth token expires after about an hour; if uploads
 start failing with `401`, reconnect Box from the Fly dashboard.
 
 ## Security

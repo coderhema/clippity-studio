@@ -36,10 +36,10 @@ const main = async () => {
   await run("whip", [{ path: a }, { path: b }], [{ source: 0, start: 0, end: 1.5 }, { source: 1, start: 0, end: 1.5, transition: "whip" }, { source: 0, start: 2, end: 3.5, transition: "dissolve" }])
   await run("reuse", [{ path: a }, { path: b }], [{ source: 0, start: 0, end: 1 }, { source: 0, start: 2, end: 2.8, effect: "punch-in" }, { source: 1, start: 0, end: 1.2, reverse: true, transition: "flash" }])
   await run("mixed", [{ path: a }, { path: b }], [{ source: 0, start: 0, end: 1.5, effect: "vhs" }, { source: 1, start: 0, end: 1.5, effect: "kaleidoscope" }, { source: 0, start: 3, end: 4 }])
-  for (const slug of ["glitch", "film", "golden", "dream", "night-vision", "thermal", "pixelate", "sketch", "neon", "spin", "zoom"]) {
+  for (const slug of ["glitch", "film", "golden", "dream", "night-vision", "thermal", "pixelate", "sketch", "neon", "spin", "zoom", "bloom", "vivid", "teal-orange", "duotone", "posterize", "emboss", "chroma-shift", "arctic", "matte", "negative", "vignette", "freeze-frame", "flicker", "zoom-pulse"]) {
     await run(`fx_${slug}`, [{ path: a }], [{ start: 0.5, end: 1.8, effect: slug }])
   }
-  for (const t of ["slideleft", "slideright", "slideup", "slidedown", "smoothleft", "smoothright", "circleopen", "circleclose", "radial", "pixelize", "zoomin", "hblur", "squeezeh", "squeezev", "diagtl", "hlwind", "coverleft", "revealright", "wipeleft", "wiperight", "wipeup", "wipedown", "fadeblack", "fadewhite"]) {
+  for (const t of ["slideleft", "slideright", "slideup", "slidedown", "smoothleft", "smoothright", "circleopen", "circleclose", "radial", "pixelize", "zoomin", "hblur", "squeezeh", "squeezev", "diagtl", "hlwind", "coverleft", "revealright", "wipeleft", "wiperight", "wipeup", "wipedown", "fadeblack", "fadewhite", "circlecrop", "rectcrop", "distance", "fadegrays", "fadefast", "fadeslow", "smoothup", "smoothdown", "vertopen", "vertclose", "horzopen", "horzclose", "diagtr", "diagbl", "diagbr", "hlslice", "hrslice", "vuslice", "vdslice", "wipetl", "wipetr", "wipebl", "wipebr", "hrwind", "vuwind", "vdwind", "coverright", "coverup", "coverdown", "revealleft", "revealup", "revealdown"]) {
     await run(`tr_${t}`, [{ path: a }, { path: b }], [{ source: 0, start: 0, end: 1.5 }, { source: 1, start: 0, end: 1.5, transition: t as CutSegment["transition"] }])
   }
   // GIF / sticker overlays: an alpha sticker GIF and a looping MP4 composite
